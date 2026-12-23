@@ -1,0 +1,8 @@
+state.enc
+state.enc.tmp
+site/data.enc
+site/data.enc.tmp
+site/data.fixture.enc
+node_modules
+.env*
+.DS_Store

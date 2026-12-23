@@ -1,0 +1,27 @@
+name: keepalive
+
+# GitHub disables scheduled workflows in a repo with no activity for 60 days. This
+# re-enables the board and itself once a week. (Whether enabling resets that idle timer
+# is not verified.)
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          # The REST enable endpoint is safe to call on a workflow that is already on.
+          gh api -X PUT "repos/$REPO/actions/workflows/board.yml/enable"
+          gh api -X PUT "repos/$REPO/actions/workflows/keepalive.yml/enable"

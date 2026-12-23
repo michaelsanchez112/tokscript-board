@@ -1,0 +1,610 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="theme-color" content="#000000">
+<title>Tokscript</title>
+<style>
+/* The Apple TV board (LemonOSTV TVBoardView / TVCards) as one fixed 16:9 page. 1u = 1% of
+   the board's width, the TV's unit. The board is laid out at 1920x1080 and scaled whole to
+   the window (letterboxed), so text keeps its 1080p metrics at any size and nothing scrolls
+   or wraps. Sizes: headline 2.0u, stat 1.2u, title 1.0u, label 0.9u,
+   axis and pills 0.85u. Nothing animates. */
+:root{--u:19.2px;--tile:#161618;--ink85:rgba(255,255,255,.85);--ink2:#98989f;--ink3:#6e6e73;--line:#2c2c2e;--lemon:#ffd84d;--up:#59d47a;--down:#ff5c5c}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#000;overflow:hidden}
+body{position:relative;color:#fff;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","SF Pro Text","Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums;-webkit-text-size-adjust:100%;text-size-adjust:100%;
+  text-rendering:geometricPrecision}
+#board{position:absolute;left:50%;top:50%;width:1920px;height:1080px;overflow:hidden;transform-origin:center;
+  transform:translate(-50%,-50%) rotate(var(--turn,0deg)) scale(var(--fit,1));
+  background:linear-gradient(to bottom right,#2a2916,#1a1a1f);
+  padding:calc(.7*var(--u));display:flex;flex-direction:column;gap:calc(.6*var(--u))}
+
+header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-items:center;padding:0 calc(.2*var(--u))}
+.brand{display:flex;align-items:center;gap:calc(.7*var(--u));white-space:nowrap}
+.brand img{width:calc(2.2*var(--u));height:calc(2.2*var(--u));border-radius:calc(.5*var(--u));object-fit:cover;display:block}
+.bn{font-size:calc(1.3*var(--u));font-weight:600}
+.legend{margin-left:calc(.6*var(--u));font-size:calc(.95*var(--u));color:var(--ink2)}
+.hright{margin-left:auto;padding-left:calc(1.6*var(--u));display:flex;align-items:center;gap:calc(1.3*var(--u))}
+.pulse{display:flex;align-items:center;gap:calc(.5*var(--u));font-size:calc(1*var(--u));color:var(--ink2);white-space:nowrap}
+.pulse b{color:#fff;font-weight:600}
+.live{flex:none;width:calc(.6*var(--u));height:calc(.6*var(--u));border-radius:50%;background:var(--up)}
+.live.off{background:var(--ink3)}
+.clock{font-size:calc(1.6*var(--u));font-weight:600;line-height:1;white-space:nowrap}
+.status{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:calc(1*var(--u));white-space:nowrap;color:#fff}
+.status.grey{color:var(--ink2)}
+
+#grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(12,minmax(0,1fr));
+  grid-template-rows:calc(6.3*var(--u)) calc(15.75*var(--u)) calc(12.875*var(--u)) minmax(0,1fr);gap:calc(.7*var(--u))}
+.s2{grid-column:span 2}.s3{grid-column:span 3}.s4{grid-column:span 4}.s6{grid-column:span 6}
+.card{min-width:0;min-height:0;overflow:hidden;background:var(--tile);border-radius:calc(.9*var(--u));
+  padding:calc(.85*var(--u)) calc(.9*var(--u));display:flex;flex-direction:column}
+
+.hl{font-size:calc(2*var(--u));line-height:1;font-weight:600;letter-spacing:-.01em;white-space:nowrap}
+.st{font-size:calc(1.2*var(--u));line-height:1.15;font-weight:600;white-space:nowrap}
+.ti{font-size:calc(1*var(--u));line-height:1.2;color:var(--ink85);white-space:nowrap}
+.lb{font-size:calc(.9*var(--u));line-height:1.2;color:var(--ink2);white-space:nowrap}
+.sm{font-size:calc(.85*var(--u));line-height:1.2;color:var(--ink2);white-space:nowrap}
+.dash{font-size:calc(1.2*var(--u));line-height:1.15;font-weight:600;color:var(--ink3)}
+.g2{color:var(--ink2)}.w85{color:var(--ink85)}
+.dim{opacity:.38}
+.rt{margin-left:auto;padding-left:calc(.6*var(--u))}
+
+.ttl{flex:none;height:calc(1.25*var(--u));display:flex;align-items:center;gap:calc(.5*var(--u))}
+.dot{flex:none;width:calc(.55*var(--u));height:calc(.55*var(--u));border-radius:50%}
+.caps{display:flex;gap:calc(.6*var(--u))}
+.caps span{text-align:right}
+.cb{flex:1;min-height:0;display:flex;flex-direction:column}
+.dashbox{margin-top:calc(.45*var(--u))}
+
+.kpi{justify-content:space-between}
+.kl{flex:none;display:flex;align-items:center}
+.kr{flex:none;height:calc(2*var(--u));display:flex;align-items:center;gap:calc(.5*var(--u))}
+.kc{flex:none;display:flex;align-items:center;gap:calc(.6*var(--u));min-height:calc(1.1*var(--u))}
+.kbar{flex:1;min-width:0;height:calc(.35*var(--u));border-radius:99px;background:#2a2a2d;overflow:hidden}
+.kbar i{display:block;height:100%;border-radius:99px;background:var(--lemon)}
+
+.head{flex:none;margin-top:calc(.45*var(--u));height:calc(2*var(--u));display:flex;align-items:center;gap:calc(.5*var(--u))}
+.hb{display:flex;align-items:baseline;gap:calc(.5*var(--u))}
+.chart{flex:none;margin:calc(.45*var(--u)) 0 calc(.3*var(--u))}
+.chart.fill{flex:1;min-height:0;margin-bottom:0}
+.chart svg{display:block;width:100%;height:100%;overflow:visible}
+
+.stats{flex:none;height:calc(2.7*var(--u));display:flex}
+.sc{min-width:0;flex-basis:0;display:flex;flex-direction:column;gap:calc(.2*var(--u));padding-right:calc(.35*var(--u))}
+.sc+.sc{border-left:1px solid var(--line);padding-left:calc(.45*var(--u))}
+.sv{display:flex;align-items:center;gap:calc(.4*var(--u))}
+
+.pill{flex:none;display:inline-flex;align-items:center;gap:calc(.12*var(--u));padding:calc(.17*var(--u)) calc(.32*var(--u));border-radius:999px;
+  font-size:calc(.85*var(--u));line-height:1;font-weight:600;white-space:nowrap}
+.pill svg{width:calc(.45*var(--u));height:calc(.45*var(--u));display:block}
+.pill.up{color:var(--up);background:rgba(89,212,122,.18)}
+.pill.down{color:var(--down);background:rgba(255,92,92,.18)}
+.pill.flat{color:var(--ink2);background:rgba(255,255,255,.08)}
+
+.rows{flex:none;margin-top:calc(.35*var(--u))}
+.row{box-sizing:content-box;display:flex;align-items:center;gap:calc(.6*var(--u))}
+.row+.row{border-top:1px solid var(--line)}
+.sw{flex:none;width:calc(.7*var(--u));height:calc(.7*var(--u));border-radius:calc(.15*var(--u))}
+.rv{margin-left:auto;padding-left:calc(.4*var(--u));display:flex;align-items:center;gap:calc(.45*var(--u))}
+.share{min-width:calc(2.3*var(--u));text-align:right}
+.split{flex:none;height:calc(1*var(--u));margin-top:calc(.7*var(--u));display:flex;gap:calc(.2*var(--u))}
+.split i{display:block;min-width:0;flex-basis:0;border-radius:calc(.25*var(--u))}
+
+.brows{flex:1;min-height:0;display:flex;flex-direction:column;margin-top:calc(.35*var(--u))}
+.brow{flex:1 1 0;min-height:0;display:flex;align-items:center;gap:calc(.7*var(--u))}
+.brow+.brow{border-top:1px solid var(--line)}
+.brow .lb{flex:none;width:calc(5.2*var(--u))}
+.btrack{flex:1;min-width:0;height:calc(.6*var(--u));border-radius:99px;background:#232326;overflow:hidden}
+.btrack i{display:block;height:100%;border-radius:99px;background:#c9736b}
+.brow .st{min-width:calc(2*var(--u));text-align:right}
+
+.tbl{flex:1;min-height:0;display:flex;flex-direction:column;margin-top:calc(.35*var(--u))}
+.thd{flex:none;height:calc(1.4*var(--u));display:flex;align-items:center;gap:calc(.6*var(--u))}
+.tr{position:relative;flex:1 1 0;min-height:0;display:flex;align-items:center;gap:calc(.6*var(--u))}
+.tr.fixed{flex:none}
+.tr+.tr::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:var(--line)}
+.td{flex:none;min-width:0;display:flex;align-items:center;gap:calc(.45*var(--u))}
+.td.grow{flex:1}
+.td.r{justify-content:flex-end}
+
+.cgrid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,30fr) auto minmax(0,36.5fr) auto minmax(0,33.5fr)}
+.sep{width:1px;background:var(--line);margin:0 calc(.9*var(--u))}
+.cpart{min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+.sect{flex:none;height:calc(1.25*var(--u));display:flex;align-items:center}
+.sub{margin-top:calc(.25*var(--u))}
+</style>
+</head>
+<body>
+<div id="board"></div>
+<script>
+(() => {
+  'use strict';
+  const KEY_NAME = 'tokscript-board-key';
+  const DATA = /[?&]fixture=1(&|$)/.test(location.search) ? './data.fixture.enc' : './data.enc';
+  const LOGO = 'data:image/png;base64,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';
+  const C = { lemon: '#ffd84d', lemonDim: '#9a8638', down: '#ff5c5c', ink2: '#98989f', line: '#2c2c2e', axis: '#3a3a3c',
+    sub: '#8e9bff', subMid: '#6068a7', subDark: '#41466b', cancel: '#c9736b', tile: '#161618' };
+  const DAY = 86400000;
+  const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  // Fixed layout in u (16:9): the card sizes the charts and the cancellations table are drawn for.
+  const SPAN3 = 3 * 7.575 + 2 * 0.7, SPAN4 = 4 * 7.575 + 3 * 0.7;
+  const ROW_C = 12.875, ROW_D = 14.625;
+  const ROW_C_PITCH = (ROW_C - 1.7 - 1.25 - 0.35) / 5;
+  const CHART_B = { w: SPAN3 - 1.8, h: 5.0 + 0.85 * 0.6 + 0.85 * 1.2 + 0.3 };
+  const CHART_D = { w: SPAN4 - 1.8, h: ROW_D - 1.7 - 1.25 - 2.45 - 0.45 };
+  const CANCEL_AVAIL = (ROW_C - 1.7) - 1.25 - 0.35 - 1.4;
+  const CANCEL_FITS = Math.max(0, Math.min(6, Math.floor(CANCEL_AVAIL / 1.62)));
+
+  const app = { board: null, phase: 'loading', offline: false, key: null };
+  const boardEl = document.getElementById('board');
+  // Taller than wide (a rotation-locked phone, a portrait screen): the whole board turned 90 degrees.
+  const fit = () => {
+    const tall = innerHeight > innerWidth;
+    boardEl.style.setProperty('--turn', tall ? '90deg' : '0deg');
+    boardEl.style.setProperty('--fit', tall ? Math.min(innerWidth / 1080, innerHeight / 1920) : Math.min(innerWidth / 1920, innerHeight / 1080));
+  };
+  fit();
+  window.addEventListener('resize', fit);
+
+  // MARK: formatting
+  const uu = (x) => `calc(${x}*var(--u))`;
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const pad2 = (n) => String(n).padStart(2, '0');
+  function halfEven(x) {
+    const f = Math.floor(x), d = x - f;
+    if (d > 0.5) return f + 1;
+    if (d < 0.5) return f;
+    return f % 2 === 0 ? f : f + 1;
+  }
+  function money(cents) {
+    const r = halfEven(cents / 100);
+    if (r === 0) return '$0';
+    return (r < 0 ? '-' : '') + '$' + Math.abs(r).toLocaleString('en-US');
+  }
+  const count = (n) => n.toLocaleString('en-US');
+  const clock = (t) => { const d = new Date(t); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  const sameLocalDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
+  const when = (t, now) => (sameLocalDay(t, now) ? clock(t) : `${MON[new Date(t).getMonth()]} ${new Date(t).getDate()}`);
+  const asOf = (t) => `as of ${MON[new Date(t).getMonth()]} ${new Date(t).getDate()} ${clock(t)}`;
+  const utcDay = (t) => `${MON[new Date(t).getUTCMonth()]} ${new Date(t).getUTCDate()}`;
+  const utcWeekdayDay = (t) => `${WD[new Date(t).getUTCDay()]}, ${utcDay(t)}`;
+  const utcMonthStart = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
+  function stayed(days) {
+    if (days < 14) return `${days} d`;
+    if (days < 60) return `${Math.floor(days / 7)} wk`;
+    const months = Math.floor(days / 30);
+    return months < 12 ? `${months} mo` : `${Math.floor(months / 12)} yr`;
+  }
+  // pure:staleness begin
+  /** stale: generated over 45 minutes ago; newDay: the viewer's UTC day is past the board's day. */
+  function staleness(board, now) {
+    const generated = Date.parse(board.generatedAt);
+    return {
+      stale: !(now - generated <= 45 * 60000),
+      newDay: Math.floor(now / 86400000) * 86400000 > board.basisDay,
+    };
+  }
+  // pure:staleness end
+  const change = (cur, prior) => (cur == null || prior == null || prior === 0 ? null : ((cur - prior) / prior) * 100);
+
+  // MARK: small parts
+  const T = (s, cls) => `<span class="${cls}">${esc(s)}</span>`;
+  const dash = () => '<span class="dash">–</span>';
+  const valOr = (s, cls = 'st') => (s == null ? dash() : T(s, cls));
+  function pill(p) {
+    if (p == null || !isFinite(p) || Math.abs(p) > 999) return '';
+    const shown = Math.round(Math.abs(p));
+    if (shown === 0) return '<span class="pill flat">0%</span>';
+    const up = p > 0;
+    return `<span class="pill ${up ? 'up' : 'down'}"><svg viewBox="0 0 1 1"><path d="${up ? 'M.5 .15L1 .85H0Z' : 'M.5 .85L1 .15H0Z'}" fill="currentColor"/></svg>${shown}%</span>`;
+  }
+
+  /** What every card shows: loading (no numbers), the board, or a dash. */
+  function look() {
+    if (app.board) {
+      const s = staleness(app.board, Date.now());
+      return { show: true, dims: app.offline || s.stale || s.newDay, note: null };
+    }
+    if (app.phase === 'loading') return { show: false, dims: false, note: 'loading' };
+    return { show: false, dims: false, note: null, dash: true };
+  }
+
+  function kpi(label, v, headline, caption, opts = {}) {
+    const L = look();
+    let mid, bottom;
+    if (L.show && v) {
+      const dim = L.dims ? ' dim' : '';
+      const progress = opts.progress ? opts.progress(v) : null;
+      mid = `<div class="kr${dim}">${valOr(headline(v), 'hl')}${pill(opts.pct ? opts.pct(v) : null)}</div>`;
+      bottom = `<div class="kc${dim}">${T(caption(v), 'lb')}${progress == null ? '' : `<div class="kbar"><i style="width:${(Math.min(1, Math.max(0, progress)) * 100).toFixed(1)}%"></i></div>`}</div>`;
+    } else if (L.show || L.dash) {
+      mid = `<div class="kr">${dash()}</div>`;
+      bottom = '<div class="kc"></div>';
+    } else {
+      mid = '<div></div>';
+      bottom = '<div class="kc"></div>';
+    }
+    return `<div class="card kpi s2"><div class="kl">${T(label, 'lb')}${L.note ? `<span class="lb rt">${L.note}</span>` : ''}</div>${mid}${bottom}</div>`;
+  }
+
+  function titleRow(title, dot, right) {
+    return `<div class="ttl"><span class="dot" style="background:${dot}"></span>${T(title, 'ti')}${right}</div>`;
+  }
+
+  function titled(span, title, dot, v, content, opts = {}) {
+    const L = look();
+    const dim = L.dims ? ' dim' : '';
+    let right = '';
+    if (L.note) right = `<span class="lb rt">${L.note}</span>`;
+    else if (opts.caps) right = `<span class="caps rt${dim}">${opts.caps.map(([t, w]) => `<span class="sm" style="width:${uu(w)}">${esc(t)}</span>`).join('')}</span>`;
+    else if (opts.caption) right = `<span class="lb rt${dim}">${esc(opts.caption)}</span>`;
+    let body;
+    if (L.show && v) body = `<div class="cb${dim}">${content(v)}</div>`;
+    else if (L.show || L.dash) body = `<div class="cb"><div class="dashbox">${dash()}</div></div>`;
+    else body = '<div class="cb"></div>';
+    return `<div class="card ${span}">${titleRow(title, dot, right)}${body}</div>`;
+  }
+
+  function head(text, pct, suffix) {
+    return `<div class="head"><span class="hb">${valOr(text, 'hl')}${suffix ? T(suffix, 'lb') : ''}</span>${pill(pct)}</div>`;
+  }
+
+  function stats(items, weights) {
+    return `<div class="stats">${items.map((s, i) => `<div class="sc" style="flex-grow:${weights[i]}">${T(s.label, 'lb')}<div class="sv">${valOr(s.value)}${pill(s.pct)}</div></div>`).join('')}</div>`;
+  }
+
+  function rows(list, pitch) {
+    return `<div class="rows">${list.map((r) => `<div class="row" style="height:${uu(pitch)}">${r.swatch ? `<span class="sw" style="background:${r.swatch}"></span>` : ''}${T(r.label, 'lb')}<span class="rv">${pill(r.pct)}${valOr(r.value)}${r.share != null ? `<span class="lb share">${esc(r.share)}</span>` : ''}</span></div>`).join('')}</div>`;
+  }
+
+  /** cols: [{w (u, 0 = rest), r (trailing)}]; cells: {text, cls, pct, pillOnly}. */
+  function table(cols, data, opts = {}) {
+    const cell = (c, i, isHead) => {
+      const col = cols[i];
+      const style = col.w ? ` style="width:${uu(col.w)}"` : '';
+      const inner = isHead ? T(c, 'sm') : `${pill(c.pct)}${c.text != null ? T(c.text, c.cls || 'st') : (c.pillOnly ? '' : dash())}`;
+      return `<div class="td${col.w ? '' : ' grow'}${col.r ? ' r' : ''}"${style}>${inner}</div>`;
+    };
+    const header = opts.header ? `<div class="thd">${opts.header.map((h, i) => cell(h, i, true)).join('')}</div>` : '';
+    const rowStyle = opts.rowHeight ? ` style="height:${uu(opts.rowHeight)}"` : '';
+    return `<div class="tbl">${header}${data.map((r) => `<div class="tr${opts.rowHeight ? ' fixed' : ''}"${rowStyle}>${r.map((c, i) => cell(c, i, false)).join('')}</div>`).join('')}</div>`;
+  }
+
+  // MARK: charts (SVG in u, drawn for the card's fixed size)
+  const ctx = document.createElement('canvas').getContext('2d');
+  function measure(text, fs) {
+    ctx.font = `100px ${getComputedStyle(document.body).fontFamily}`;
+    return (ctx.measureText(text).width / 100) * fs;
+  }
+  const n2 = (x) => Math.round(x * 1000) / 1000;
+  const hline = (x0, x1, y, color) => `<line x1="${n2(x0)}" y1="${n2(y)}" x2="${n2(x1)}" y2="${n2(y)}" stroke="${color}" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+  // Text is drawn at 100x (outside the scale(100) shape group): a 0.85-unit font is
+  // rendered at a rounded tiny size by browsers, which spreads the letters.
+  const text = (s, x, y, anchor, fs, baseline = '') => `<text x="${n2(x * 100)}" y="${n2(y * 100)}" font-size="${n2(fs * 100)}" fill="${C.ink2}" text-anchor="${anchor}"${baseline ? ` dominant-baseline="${baseline}"` : ''}>${esc(s)}</text>`;
+  function roundTop(x, y, w, h, r) {
+    return `M${n2(x)} ${n2(y + h)}V${n2(y + r)}A${n2(r)} ${n2(r)} 0 0 1 ${n2(x + r)} ${n2(y)}H${n2(x + w - r)}A${n2(r)} ${n2(r)} 0 0 1 ${n2(x + w)} ${n2(y + r)}V${n2(y + h)}Z`;
+  }
+  /** shapes in u inside a scale(100) group; texts already at 100x. */
+  const svg = (w, h, shapes, texts) => `<svg viewBox="0 0 ${n2(w * 100)} ${n2(h * 100)}" preserveAspectRatio="none"><g transform="scale(100)">${shapes}</g>${texts}</svg>`;
+
+  /** TVBarChart: max gridline with its label, baseline, rounded-top bars, first/last or per-bar labels. */
+  function barChart(o) {
+    const { values, w, h } = o;
+    const fs = 0.85;
+    const maxV = Math.max(1, ...values.filter((v) => v != null));
+    const label = o.maxLabel(maxV);
+    const x0 = measure(label, fs) + 0.6, x1 = w, top = fs * 0.6, bottom = h - (fs * 1.2 + 0.3);
+    const y = (v) => bottom - (v / maxV) * (bottom - top);
+    let s = hline(x0, x1, top, C.line), t = text(label, x0 - 0.6, top, 'end', fs, 'central');
+    const n = Math.max(1, values.length), slot = (x1 - x0) / n;
+    const bw = Math.min(slot * (n > 20 ? 0.64 : 0.6), (o.maxBarWidth == null ? Infinity : o.maxBarWidth));
+    const radius = Math.min(0.2, bw / 2);
+    values.forEach((v, i) => {
+      if (v == null || v <= 0) return;
+      const cx = x0 + slot * (i + 0.5), yt = y(v);
+      s += `<path d="${roundTop(cx - bw / 2, yt, bw, bottom - yt, Math.min(radius, bottom - yt))}" fill="${i === o.emphasised ? o.color : o.dimColor}"/>`;
+    });
+    s += hline(x0, x1, bottom, C.axis);
+    const ly = bottom + 0.3 + fs * 0.85 - fs * 0.22;
+    if (o.barLabels) {
+      o.barLabels.forEach((lbl, i) => { if (i < n) t += text(lbl, x0 + slot * (i + 0.5), ly, 'middle', fs); });
+    } else {
+      if (o.first) t += text(o.first, x0 + slot * 0.5 - bw / 2, ly, 'start', fs);
+      if (o.last) t += text(o.last, x1 - slot * 0.5 + bw / 2, ly, 'end', fs);
+    }
+    return svg(w, h, s, t);
+  }
+
+  /** TVTwoLineChart: this month (lemon, 0.12 area, end dot) over last month (white 0.6). */
+  function twoLine(o) {
+    const { primary, secondary, w, h } = o;
+    const fs = 0.85;
+    const maxV = Math.max(1, ...primary, ...secondary);
+    const label = o.maxLabel(maxV);
+    const x0 = measure(label, fs) + 0.6, x1 = w, top = fs * 0.6, bottom = h - (fs * 1.2 + 0.3), pad = 0.4;
+    const cnt = Math.max(2, o.slots);
+    const x = (i) => x0 + pad + (i / (cnt - 1)) * (x1 - x0 - 2 * pad);
+    const y = (v) => bottom - (v / maxV) * (bottom - top);
+    const pts = (vals) => vals.map((v, i) => `${n2(x(i))},${n2(y(v))}`).join(' ');
+    let s = hline(x0, x1, top, C.line), t = text(label, x0 - 0.6, top, 'end', fs, 'central');
+    if (secondary.length > 1) s += `<polyline points="${pts(secondary)}" fill="none" stroke="rgba(255,255,255,.6)" stroke-width="0.13" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (primary.length > 1) s += `<polygon points="${pts(primary)} ${n2(x(primary.length - 1))},${n2(bottom)} ${n2(x(0))},${n2(bottom)}" fill="rgba(255,216,77,.12)"/>`;
+    s += hline(x0, x1, bottom, C.axis);
+    if (primary.length > 1) s += `<polyline points="${pts(primary)}" fill="none" stroke="${C.lemon}" stroke-width="0.13" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (primary.length) s += `<circle cx="${n2(x(primary.length - 1))}" cy="${n2(y(primary[primary.length - 1]))}" r="0.3" fill="${C.lemon}" stroke="${C.tile}" stroke-width="0.12"/>`;
+    const ly = bottom + 0.3 + fs * 0.85 - fs * 0.22;
+    t += text(o.first, x(0), ly, 'start', fs) + text(o.last, x(cnt - 1), ly, 'end', fs);
+    return svg(w, h, s, t);
+  }
+
+  const chartBox = (svg, h, fill) => `<div class="chart${fill ? ' fill' : ''}"${fill ? '' : ` style="height:${uu(h)}"`}>${svg}</div>`;
+
+  // MARK: cards
+  function rowA(b, now) {
+    const basis = b ? b.basisDay : Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
+    // Yesterday's money is never shown as today's.
+    const newDay = b ? staleness(b, now).newDay : false;
+    return kpi('Revenue today', b && b.today, (v) => (newDay ? null : money(v.todayCents)), () => `since ${clock(basis)} · UTC day`)
+      + kpi('MRR', b && b.mrr, (v) => money(v.mrrCents), () => 'monthly recurring')
+      + kpi('ARR', b && b.arr, (v) => money(v.arrCents), () => 'MRR × 12')
+      + kpi(`${MONTH[new Date(basis).getUTCMonth()]} forecast`, b && b.forecast,
+        (v) => (v.forecastCents == null ? null : money(v.forecastCents)), (v) => `${money(v.monthToDateCents)} so far`,
+        { progress: (v) => (v.forecastCents > 0 ? v.monthToDateCents / v.forecastCents : null) })
+      + kpi('Paying subscribers', b && b.subscribers, (v) => count(v.count), () => 'active subscriptions')
+      + kpi('This year', b && b.thisYear, (v) => money(v.ytdCents), () => 'since Jan 1', { pct: (v) => change(v.ytdCents, v.priorCents) });
+  }
+
+  function rowB(b) {
+    const bd = b && b.breakdown;
+    const prior30 = bd && bd.newOrders30dPriorCents != null && bd.renewals30dPriorCents != null ? bd.newOrders30dPriorCents + bd.renewals30dPriorCents : null;
+    const revenue = titled('s3', 'Revenue', C.lemon, b && b.revenue30, (v) => {
+      const bars = v.bars;
+      const todayHas = (bars[bars.length - 1].cents || 0) > 0;
+      return head(money(v.thirtyDayCents), change(v.thirtyDayCents, prior30))
+        + chartBox(barChart(Object.assign({ values: bars.map((x) => x.cents), color: C.lemon, dimColor: C.lemonDim, emphasised: todayHas ? bars.length - 1 : null,
+          maxLabel: money, first: utcDay(bars[0].day), last: utcDay(bars[bars.length - 1].day) }, CHART_B)), CHART_B.h)
+        + stats([
+          { label: 'Today', value: v.todayCents == null || staleness(b, Date.now()).newDay ? null : money(v.todayCents) },
+          { label: '7 days', value: v.last7Cents == null ? null : money(v.last7Cents), pct: change(v.last7Cents, v.last7PriorCents) },
+          { label: 'Best day', value: v.bestDay ? money(v.bestDay.cents) : null },
+        ], [0.8, 1.4, 1.0]);
+    }, { caption: 'last 30 days' });
+
+    const r30 = b && b.revenue30;
+    const loaderSoFar = r30 ? r30.monthToDateCents : null;
+    const atThisPoint = r30 ? r30.monthToDatePriorCents : null;
+    const month = titled('s3', 'This month', C.lemon, b && b.monthVsLast, (v) => {
+      const soFar = loaderSoFar != null ? loaderSoFar : (v.thisMonth.length ? v.thisMonth[v.thisMonth.length - 1] : null);
+      const mStart = utcMonthStart(b.basisDay);
+      return head(soFar == null ? null : money(soFar), loaderSoFar == null ? null : change(loaderSoFar, atThisPoint))
+        + chartBox(twoLine(Object.assign({ primary: v.thisMonth, secondary: v.lastMonth, slots: Math.max(v.daysInThisMonth, v.lastMonth.length), maxLabel: money,
+          first: utcDay(mStart), last: utcDay(mStart + (v.daysInThisMonth - 1) * DAY) }, CHART_B)), CHART_B.h)
+        + stats([
+          { label: 'Last month at this point', value: atThisPoint == null ? null : money(atThisPoint) },
+          { label: 'Last month total', value: v.lastMonth.length ? money(v.lastMonth[v.lastMonth.length - 1]) : null },
+        ], [6, 5]);
+    }, { caption: 'against last month' });
+
+    const plan = titled('s3', 'Subscribers by plan', C.sub, b && b.planSplit, (v) => {
+      const total = Math.max(1, v.total);
+      const parts = [['Annual', v.annual, C.sub], ['Monthly', v.monthly, C.subMid], ['Past due', v.pastDue, C.down], ['Other', v.other, C.subDark]].filter((p) => p[1] > 0);
+      return head(count(v.total))
+        + `<div class="split">${parts.map((p) => `<i style="flex-grow:${Number(p[1]) || 0};background:${p[2]}"></i>`).join('')}</div>`
+        + rows(parts.map((p) => ({ label: p[0], value: count(p[1]), swatch: p[2], share: `${Math.round((p[1] / total) * 100)}%` })), 2.0);
+    });
+
+    const renewals = titled('s3', 'Renewals due', C.sub, b && b.renewalsDue, (v) => {
+      const next7 = v.days.slice(0, 7).reduce((s, d) => s + d.count, 0);
+      return head(count(v.totalCount), null, 'renewals')
+        + chartBox(barChart(Object.assign({ values: v.days.map((d) => d.count), color: C.sub, dimColor: C.sub, emphasised: null, maxLabel: count,
+          first: utcDay(v.days[0].day), last: utcDay(v.days[v.days.length - 1].day) }, CHART_B)), CHART_B.h)
+        + stats([
+          { label: 'If all renew', value: v.totalExpectedCents == null ? null : money(v.totalExpectedCents) },
+          { label: 'Next 7 days', value: count(next7) },
+        ], [1, 1]);
+    }, { caption: 'next 30 days' });
+    return revenue + month + plan + renewals;
+  }
+
+  function rowC(b, now) {
+    const breakdown = titled('s3', 'Revenue breakdown', C.lemon, b && b.breakdown, (v) => rows([
+      { label: 'New orders, 30 days', value: money(v.newOrders30dCents), pct: change(v.newOrders30dCents, v.newOrders30dPriorCents) },
+      { label: 'Renewals, 30 days', value: money(v.renewals30dCents), pct: change(v.renewals30dCents, v.renewals30dPriorCents) },
+      { label: 'Yesterday', value: v.yesterdayCents == null ? null : money(v.yesterdayCents) },
+      { label: 'Same day last year', value: v.sameDayLastYearCents == null ? null : money(v.sameDayLastYearCents) },
+      { label: 'All time', value: money(v.allTimeCents) },
+    ], ROW_C_PITCH));
+    const risk = titled('s3', 'At risk', C.cancel, b && b.atRisk, (v) => rows([
+      { label: 'Past due', value: count(v.pastDue) },
+      { label: 'Trials ending in 7 days', value: count(v.trialsEnding7d) },
+      { label: 'Set to end in 7 days', value: v.ending7d == null ? null : count(v.ending7d) },
+      { label: 'Set to end in 30 days', value: v.ending30d == null ? null : count(v.ending30d) },
+    ], ROW_C_PITCH));
+    return breakdown + risk + cancellations(b && b.cancellations, now);
+  }
+
+  /** Three parts split by hairlines: in paid time and the paid shares; the latest rows; paid time before leaving. */
+  function cancellations(v, now) {
+    const L = look();
+    const dim = L.dims ? ' dim' : '';
+    const has = L.show && v;
+    const dashOr = (html) => (has ? `<div class="cb${dim}">${html}</div>` : (L.show || L.dash ? `<div class="cb"><div class="dashbox">${dash()}</div></div>` : '<div class="cb"></div>'));
+    const sect = (title, right) => `<div class="sect">${T(title, 'lb')}${right ? `<span class="lb rt">${esc(right)}</span>` : ''}</div>`;
+
+    const left = titleRow('Cancellations', C.cancel, '') + dashOr(has ? `<div class="head">${T(count(v.inPaidTime), 'hl')}</div>`
+      + `<div class="sub">${T('cancelled, still in paid time', 'lb')}</div>`
+      + rows([
+        { label: 'Paid under 1 month', value: v.paidUnderOneMonth ? `${v.paidUnderOneMonth.percent}%` : null },
+        { label: 'Paid 2 months or less', value: v.paidTwoMonthsOrLess ? `${v.paidTwoMonthsOrLess.percent}%` : null },
+      ], ROW_C_PITCH) : '');
+
+    const middle = sect('Latest', L.note) + dashOr(has ? table(
+      [{ w: 0 }, { w: 3.2 }, { w: 3.8 }, { w: 3.8, r: true }],
+      v.rows.slice(0, CANCEL_FITS).map((r) => [
+        { text: r.plan, cls: 'lb w85' },
+        { text: r.stayedDays == null ? null : stayed(r.stayedDays), cls: 'st g2' },
+        { text: r.updatedAt == null ? null : when(r.updatedAt, now), cls: 'st g2' },
+        { text: r.paidCents == null ? null : money(r.paidCents) },
+      ]),
+      { header: ['Plan', 'Stayed', 'When', 'Paid'], rowHeight: CANCEL_AVAIL / Math.max(1, CANCEL_FITS) }) : '');
+
+    const buckets = has ? v.stayedBuckets : null;
+    const top = buckets ? Math.max(1, ...buckets) : 1;
+    const right = sect('Paid time before leaving', 'all time') + dashOr(has && buckets ? `<div class="brows">${v.stayedLabels.map((label, i) =>
+      `<div class="brow">${T(label, 'lb')}<div class="btrack"><i style="width:${((buckets[i] / top) * 100).toFixed(1)}%"></i></div>${T(count(buckets[i]), 'st')}</div>`).join('')}</div>` : '');
+
+    return `<div class="card s6"><div class="cgrid"><div class="cpart">${left}</div><div class="sep"></div><div class="cpart">${middle}</div><div class="sep"></div><div class="cpart">${right}</div></div></div>`;
+  }
+
+  function rowD(b) {
+    const weekday = titled('s4', 'Weekday rhythm', C.lemon, b && b.weekday, (v) => {
+      const values = [1, 2, 3, 4, 5, 6, 0].map((i) => (v.averages[i] == null ? 0 : v.averages[i]));
+      let best = 0;
+      values.forEach((x, i) => { if (x >= values[best]) best = i; });
+      const average = Math.round(values.reduce((a, c) => a + c, 0) / values.length);
+      return head(money(average), null, 'average day')
+        + chartBox(barChart(Object.assign({ values, color: C.lemon, dimColor: C.lemonDim, emphasised: best, maxLabel: money,
+          barLabels: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], maxBarWidth: 1.2 }, CHART_D)), CHART_D.h, true);
+    }, { caption: 'last 8 weeks' });
+
+    const last7 = titled('s4', 'Last 7 days', C.lemon, b && b.last7, (v) => table(
+      [{ w: 0 }, { w: 5.0, r: true }, { w: 4.2, r: true }],
+      [...v.rows].reverse().map((r) => [
+        { text: utcWeekdayDay(r.day), cls: 'lb' },
+        { text: money(r.cents) },
+        { text: null, pct: change(r.cents, r.weekBeforeCents), pillOnly: true },
+      ])), { caption: 'against a week before' });
+
+    const renewals7 = titled('s4', 'Renewals, next 7 days', C.sub, b && b.renewals7, (v) => table(
+      [{ w: 0 }, { w: 3.0, r: true }, { w: 5.0, r: true }],
+      v.days.map((d) => [
+        { text: utcWeekdayDay(d.day), cls: 'lb' },
+        { text: count(d.count) },
+        { text: d.expectedCents == null ? null : money(d.expectedCents) },
+      ])), { caps: [['due', 3.0], ['if all renew', 5.0]] });
+    return weekday + last7 + renewals7;
+  }
+
+  // MARK: header and states
+  function statusLine(now) {
+    if (app.phase === 'nokey') return { text: 'Open the full link once on this device.', grey: false };
+    if (app.phase === 'badkey') return { text: "That link's key is wrong.", grey: false };
+    if (app.phase === 'nodata') return { text: 'Nothing published yet.', grey: true };
+    const gen = app.board ? Date.parse(app.board.generatedAt) : null;
+    if (app.offline) return { text: gen ? `Offline · ${asOf(gen)}` : 'Offline', grey: true };
+    if (app.board && staleness(app.board, now).stale) return { text: asOf(gen), grey: true };
+    return null;
+  }
+
+  function header(b, now) {
+    const status = statusLine(now);
+    const gen = b ? Date.parse(b.generatedAt) : null;
+    const s = b ? staleness(b, now) : null;
+    const live = b && !app.offline && !s.stale && !s.newDay;
+    let pulse = '';
+    if (b && b.today && b.today.lastSaleAt != null) {
+      const n = b.today.salesLast3h;
+      pulse = `<div class="pulse"><span class="live${live ? '' : ' off'}"></span><span>Last sale <b>${esc(when(b.today.lastSaleAt, now))}</b>${n == null ? '' : ` · ${esc(n)} ${n === 1 ? 'sale' : 'sales'} in 3 h`}</span></div>`;
+    }
+    return `<header><div class="brand"><img src="${LOGO}" alt=""><span class="bn">Tokscript</span><span class="legend">▲▼ change against the period before</span></div>`
+      + (status ? `<div class="status${status.grey ? ' grey' : ''}">${esc(status.text)}</div>` : '')
+      + `<div class="hright">${pulse}<span class="clock">${clock(now)}</span></div></header>`;
+  }
+
+  let renderedMinute = null;
+  function render() {
+    const now = Date.now();
+    renderedMinute = Math.floor(now / 60000);
+    const b = app.board;
+    boardEl.innerHTML = header(b, now) + `<div id="grid">${rowA(b, now)}${rowB(b)}${rowC(b, now)}${rowD(b)}</div>`;
+  }
+
+  // MARK: key, fetch, decrypt
+  function bytes(b64) {
+    let s = b64.trim().replace(/-/g, '+').replace(/_/g, '/');
+    while (s.length % 4) s += '=';
+    return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  }
+
+  async function importKey(raw) {
+    const key = bytes(raw);
+    if (key.length !== 32) throw new Error('key length');
+    return crypto.subtle.importKey('raw', key, { name: 'AES-GCM' }, false, ['decrypt']);
+  }
+
+  async function load() {
+    let res;
+    try {
+      res = await fetch(`${DATA}?t=${Date.now()}`, { cache: 'no-store' });
+    } catch (e) {
+      return failed();
+    }
+    if (res.status === 404 && !app.board) { app.phase = 'nodata'; return render(); }
+    if (!res.ok) return failed();
+    let box;
+    try { box = JSON.parse(await res.text()); } catch (e) { return failed(); }
+    try {
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(box.iv) }, app.key, bytes(box.ct));
+      app.board = JSON.parse(new TextDecoder().decode(plain));
+      app.phase = 'ready';
+      app.offline = false;
+      // Stored only once it has opened a board, so a bad link never replaces a good key.
+      if (app.keyFromLink && !app.keySaved) {
+        try { localStorage.setItem(KEY_NAME, app.keyRaw); } catch (e) { /* private mode: the link still carries it */ }
+        app.keySaved = true;
+      }
+    } catch (e) {
+      app.board = null;
+      app.phase = 'badkey';
+    }
+    render();
+  }
+
+  /** Offline or a bad answer: keep the last numbers, grey. */
+  function failed() {
+    app.offline = true;
+    if (!app.board) app.phase = 'offline';
+    render();
+  }
+
+  /** The key in the link's #k=, '' when present but unreadable, null when absent. */
+  function linkKey() {
+    const m = location.hash.match(/(?:^#|&)k=([^&]*)/);
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch (e) { return ''; }
+  }
+
+  function start() {
+    // The #k= stays in the address bar so a bookmark or home-screen icon carries it;
+    // the stored copy is only for opening the bare address on a device that has seen it.
+    let raw = linkKey();
+    app.keyFromLink = raw != null;
+    if (raw == null) { try { raw = localStorage.getItem(KEY_NAME); } catch (e) { raw = null; } }
+    if (raw == null) { app.phase = 'nokey'; return render(); }
+    app.keyRaw = raw;
+    render();
+    importKey(raw).then((key) => {
+      app.key = key;
+      load();
+      setInterval(load, 60000);
+      window.addEventListener('online', load);
+    }).catch(() => { app.phase = 'badkey'; render(); });
+  }
+
+  // The clock and the "as of" line move with the minute.
+  setInterval(() => { if (Math.floor(Date.now() / 60000) !== renderedMinute) render(); }, 5000);
+  window.addEventListener('hashchange', () => location.reload());
+  start();
+})();
+</script>
+</body>
+</html>
