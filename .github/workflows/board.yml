@@ -2,8 +2,15 @@ name: board
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # Watchdog for dropped or failed runs. Avoid GitHub's top-of-hour load.
+    - cron: "13,43 * * * *"
   workflow_dispatch:
+    inputs:
+      remaining:
+        description: Timed follow-ups left (0 for a single run)
+        type: number
+        required: false
+        default: 144
 
 concurrency:
   group: board
@@ -14,12 +21,14 @@ permissions: {}
 jobs:
   # Holds the secrets; can read the repo and nothing else.
   fetch:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       published: ${{ steps.board.outputs.published }}
+      finished: ${{ steps.clock.outputs.finished }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -55,6 +64,9 @@ jobs:
         with:
           path: site
 
+      - id: clock
+        run: echo "finished=$(date +%s)" >> "$GITHUB_OUTPUT"
+
   # No secrets; only publishes what fetch uploaded.
   deploy:
     needs: fetch
@@ -70,3 +82,33 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
+
+  # Wait on GitHub's environment timer without occupying a runner. This job
+  # gets no project secrets, checks out no code, and can enqueue one successor.
+  follow-up:
+    needs: fetch
+    if: >-
+      github.repository == 'michaelsanchez112/tokscript-board' &&
+      vars.PAUSE_BOARD_TIMER != 'true' &&
+      (github.event_name == 'schedule' || (inputs.remaining > 0 && inputs.remaining <= 144))
+    environment: board-refresh
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Queue the next refresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FINISHED: ${{ needs.fetch.outputs.finished }}
+          LEFT: ${{ github.event_name == 'schedule' && 144 || inputs.remaining }}
+        run: |
+          set -eu
+          # Fail closed if the wait timer is removed or reduced.
+          [[ "$FINISHED" =~ ^[0-9]+$ && "$LEFT" =~ ^[0-9]+$ ]]
+          (( $(date +%s) - FINISHED >= 390 )) || exit 1
+          # Let a queued manual or scheduled run take over the chain.
+          pending=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/board.yml/runs?status=pending&per_page=1" --jq '.total_count')
+          if [ "$pending" = 0 ]; then
+            gh workflow run board.yml --repo "$GITHUB_REPOSITORY" --ref main -f remaining="$((LEFT - 1))"
+          fi

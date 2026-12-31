@@ -354,12 +354,12 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     // Yesterday's money is never shown as today's.
     const newDay = b ? staleness(b, now).newDay : false;
     return kpi('Revenue today', b && b.today, (v) => (newDay ? null : money(v.todayCents)), () => `since ${clock(basis)} · UTC day`)
-      + kpi('MRR', b && b.mrr, (v) => money(v.mrrCents), () => 'monthly recurring')
-      + kpi('ARR', b && b.arr, (v) => money(v.arrCents), () => 'MRR × 12')
+      + kpi('MRR · widget', b && b.mrr, (v) => money(v.widgetCents == null ? v.mrrCents : v.widgetCents), (v) => money(v.mrrCents) + ' live MRR')
+      + kpi('ARR · widget', b && b.arr, (v) => money(b.mrr.widgetCents == null ? v.arrCents : b.mrr.widgetCents * 12), (v) => money(v.arrCents) + ' live ARR')
       + kpi(`${MONTH[new Date(basis).getUTCMonth()]} forecast`, b && b.forecast,
         (v) => (v.forecastCents == null ? null : money(v.forecastCents)), (v) => `${money(v.monthToDateCents)} so far`,
         { progress: (v) => (v.forecastCents > 0 ? v.monthToDateCents / v.forecastCents : null) })
-      + kpi('Paying subscribers', b && b.subscribers, (v) => count(v.count), () => 'active subscriptions')
+      + kpi('Live subscriptions', b && b.subscribers, (v) => count(v.count), () => b.mrr.widgetCount == null ? 'unique subscriptions' : count(b.mrr.widgetCount) + ' on widget')
       + kpi('This year', b && b.thisYear, (v) => money(v.ytdCents), () => 'since Jan 1', { pct: (v) => change(v.ytdCents, v.priorCents) });
   }
 
@@ -420,7 +420,7 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
       { label: 'New orders, 30 days', value: money(v.newOrders30dCents), pct: change(v.newOrders30dCents, v.newOrders30dPriorCents) },
       { label: 'Renewals, 30 days', value: money(v.renewals30dCents), pct: change(v.renewals30dCents, v.renewals30dPriorCents) },
       { label: 'Yesterday', value: v.yesterdayCents == null ? null : money(v.yesterdayCents) },
-      { label: 'Same day last year', value: v.sameDayLastYearCents == null ? null : money(v.sameDayLastYearCents) },
+      { label: '52 weeks ago', value: v.sameDayLastYearCents == null ? null : money(v.sameDayLastYearCents) },
       { label: 'All time', value: money(v.allTimeCents) },
     ], ROW_C_PITCH));
     const risk = titled('s3', 'At risk', C.cancel, b && b.atRisk, (v) => rows([
@@ -501,7 +501,8 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     if (app.phase === 'nodata') return { text: 'Nothing published yet.', grey: true };
     const gen = app.board ? Date.parse(app.board.generatedAt) : null;
     if (app.offline) return { text: gen ? `Offline · ${asOf(gen)}` : 'Offline', grey: true };
-    if (app.board && staleness(app.board, now).stale) return { text: asOf(gen), grey: true };
+    if (app.board && (staleness(app.board, now).newDay || now - gen > 20 * 60000)) return { text: `Delayed · ${asOf(gen)}`, grey: true };
+    if (app.board) return { text: `Updated · ${clock(gen)}`, grey: false };
     return null;
   }
 
@@ -509,7 +510,7 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     const status = statusLine(now);
     const gen = b ? Date.parse(b.generatedAt) : null;
     const s = b ? staleness(b, now) : null;
-    const live = b && !app.offline && !s.stale && !s.newDay;
+    const live = b && !app.offline && !s.stale && !s.newDay && now - gen <= 20 * 60000;
     let pulse = '';
     if (b && b.today && b.today.lastSaleAt != null) {
       const n = b.today.salesLast3h;

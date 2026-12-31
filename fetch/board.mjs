@@ -14,7 +14,7 @@
 //   live. A 429 or a back-off wait exits 0 with `published=false` for the workflow.
 // - Logs carry part names, "ok", endpoint paths and HTTP statuses only: no counts, no
 //   response bodies (the repo and its Actions logs are public).
-// - Subscription rows are deduped by id and checked on their own `attributes.status`.
+// - Live rows require a live status and a unique id. Widget figures dedupe within each query.
 // - No customer name or email is ever kept: every response is reduced to the fields
 //   below the moment it is parsed.
 
@@ -33,7 +33,7 @@ export const STAYED_LABELS = ['Under 1 mo', '1-2 mo', '3-5 mo', '6-11 mo', '12+ 
 /** Latest cancelled rows shown (each costs one invoice call, once). */
 export const SHOWN_CANCEL_ROWS = 5;
 
-const DETAILS_MAX_AGE = 30 * MIN;
+const DETAILS_MAX_AGE = 10 * MIN;
 const EXPIRED_MAX_AGE = 7 * DAY;
 const HISTORY_DAYS = 62;
 const SALES_WINDOW = 48 * 3_600_000;
@@ -75,12 +75,12 @@ export function sum(daily, from, through) {
   return total;
 }
 
-/** One row per id, first occurrence kept, and only rows whose own status is allowed. */
+/** One row per id, first occurrence kept. When supplied, check the row's own status first. */
 export function dedupe(rows, allowed) {
   const seen = new Set();
   const kept = [];
   for (const row of rows) {
-    if (!row.status || !allowed.has(row.status)) continue;
+    if (allowed && !allowed.has(row.status)) continue;
     if (seen.has(row.id)) continue;
     seen.add(row.id);
     kept.push(row);
@@ -372,6 +372,8 @@ export function computeWindows(orders, invoices, now) {
 
   return {
     at: now,
+    todayOrdersCents: sumFrom(orders, todayStart),
+    todayRenewalsCents: sumFrom(invoices, todayStart),
     newOrders30dCents,
     renewals30dCents,
     thirtyDayCents: newOrders30dCents + renewals30dCents,
@@ -418,7 +420,7 @@ export function emptyState() {
     paidCentsById: {}, // cancelled subscription id -> paid invoices summed
     today: null,       // { at, cents }
     windows: null,     // computeWindows() minus days
-    subs: null,        // { at, live, mrrCents, subscribers }
+    subs: null,        // { at, live, mrrCents, subscribers, widgetCents, widgetCount }
     cancelled: null,   // { at, rows }
     expired: null,     // { at, rows }
     sales: { events: [], coveredFrom: null, coveredThrough: null, lastWindowSaleAt: null },
@@ -566,6 +568,15 @@ export function makeClient({ key, fetchImpl, sleep, minIntervalMs, log }) {
 function money(a, label) {
   if (!Number.isInteger(a.total_usd)) throw malformed(label, 'no total_usd');
   return a.total_usd;
+}
+
+/** The phone widget's All time figure comes directly from this store. */
+export async function fetchAllTimeCents(client) {
+  const { data } = await client.get(`/stores/${STORE_ID}`) ?? {};
+  if (data?.id !== STORE_ID) throw malformed('/stores/:id', 'unexpected store id');
+  const cents = data.attributes?.total_revenue;
+  if (!Number.isSafeInteger(cents)) throw malformed('/stores/:id', 'invalid total_revenue');
+  return cents;
 }
 
 /** `body.data` as an array, or a throw. */
@@ -722,7 +733,9 @@ export async function refresh(state, client, now, log, persist = async () => {},
   progress.part = 'today';
   const todayOrders = await fetchPaidOrders(client, todayStart);
   const todayInvoices = await fetchRenewalInvoices(client, todayStart);
-  state.today = { at: now, cents: [...todayOrders, ...todayInvoices].reduce((s, e) => s + e.cents, 0) };
+  const ordersCents = todayOrders.reduce((s, e) => s + e.cents, 0);
+  const renewalsCents = todayInvoices.reduce((s, e) => s + e.cents, 0);
+  state.today = { at: now, cents: ordersCents + renewalsCents };
   mergeSales(state.sales, saleEvents(todayOrders, todayInvoices), todayStart, now);
 
   // Full history on the first run, or when the ledger no longer joins the 62-day window.
@@ -763,13 +776,15 @@ export async function refresh(state, client, now, log, persist = async () => {},
     else forceWindows = true;
   }
 
-  // The 62-day window: at most every 30 minutes (or reused from this run's history).
+  // The 62-day window: every 10 minutes (or reused from this run's history).
   progress.part = 'windows';
-  if (windowEvents || forceWindows || isStale(state.windows && state.windows.at, DETAILS_MAX_AGE, now)) {
+  if (windowEvents || forceWindows || state.windows?.todayOrdersCents == null || state.windows.todayRenewalsCents == null
+      || state.windows.allTimeCents == null || isStale(state.windows.at, DETAILS_MAX_AGE, now)) {
     if (!windowEvents) {
       windowEvents = { orders: await fetchPaidOrders(client, historyStart), invoices: await fetchRenewalInvoices(client, historyStart) };
     }
     const { days, ...windows } = computeWindows(windowEvents.orders, windowEvents.invoices, now);
+    windows.allTimeCents = await fetchAllTimeCents(client);
     // Every completed day of the window overwrites the ledger (late refunds are corrected).
     Object.assign(state.ledger, days);
     state.ledgerThrough = dayKey(todayStart - DAY);
@@ -779,18 +794,41 @@ export async function refresh(state, client, now, log, persist = async () => {},
     mergeSales(state.sales, all.filter((e) => e.at >= now - SALES_WINDOW), now - SALES_WINDOW, now);
   }
 
-  // Subscriptions and their prices: at most every 30 minutes.
+  // Replace today's contribution even on a cheap refresh. Keep the full window's
+  // timestamp so frequent Today requests cannot postpone the next details fetch.
+  const w = state.windows;
+  const orderDelta = ordersCents - w.todayOrdersCents;
+  const renewalDelta = renewalsCents - w.todayRenewalsCents;
+  w.newOrders30dCents += orderDelta;
+  w.renewals30dCents += renewalDelta;
+  w.thirtyDayCents = w.newOrders30dCents + w.renewals30dCents;
+  w.monthToDateCents += orderDelta + renewalDelta;
+  w.todayOrdersCents = ordersCents;
+  w.todayRenewalsCents = renewalsCents;
+
+  // Subscriptions and their prices: every 10 minutes.
   progress.part = 'subscriptions';
-  if (isStale(state.subs && state.subs.at, DETAILS_MAX_AGE, now)) {
+  if (state.subs?.widgetCents == null || state.subs.widgetCount == null || isStale(state.subs.at, DETAILS_MAX_AGE, now)) {
     const fetched = [];
-    for (const status of LIVE_STATUSES) fetched.push(...(await fetchSubscriptions(client, status)));
+    const widget = [];
+    for (const status of LIVE_STATUSES) {
+      const rows = await fetchSubscriptions(client, status);
+      fetched.push(...rows);
+      // PhoneStatsLoader counts an id once per filter, even when its returned
+      // status differs from the filter or the id also appears in another filter.
+      widget.push(...dedupe(rows));
+    }
     const live = dedupe(fetched, LIVE_STATUSES);
-    const missing = [...new Set(live.map((r) => r.priceId).filter((id) => id != null))].filter((id) => !state.prices[String(id)]);
+    const priceIds = new Set([...live, ...widget].map((r) => r.priceId).filter((id) => id != null));
+    const missing = [...priceIds].filter((id) => !state.prices[String(id)]);
     for (const id of missing) state.prices[String(id)] = await fetchPrice(client, id);
-    state.subs = { at: now, live, mrrCents: calculateMRR(live, state.prices), subscribers: live.length };
+    state.subs = {
+      at: now, live, mrrCents: calculateMRR(live, state.prices), subscribers: live.length,
+      widgetCents: calculateMRR(widget, state.prices), widgetCount: widget.length,
+    };
   }
 
-  // Cancelled (still in paid time): at most every 30 minutes, same UTC day.
+  // Cancelled (still in paid time): every 10 minutes, same UTC day.
   progress.part = 'cancelled';
   if (isStale(state.cancelled && state.cancelled.at, DETAILS_MAX_AGE, now)) {
     state.cancelled = { at: now, rows: dedupe(await fetchSubscriptions(client, 'cancelled'), new Set(['cancelled'])) };
@@ -836,15 +874,13 @@ export function buildBoard(state, now) {
   const shares = paidShares(buckets);
   const weekday = weekdayAverages(daily, now);
   const last7 = last7Rows(daily, now);
-  let allTimeCents = todayCents;
-  for (const cents of Object.values(ledger)) allTimeCents += cents;
 
   return {
     v: 1,
     generatedAt: new Date(now).toISOString(),
     basisDay: todayStart,
     today: { todayCents, lastSaleAt: lastSaleAt ?? null, salesLast3h },
-    mrr: { mrrCents: subs.mrrCents },
+    mrr: { mrrCents: subs.mrrCents, widgetCents: subs.widgetCents, widgetCount: subs.widgetCount },
     arr: { arrCents: arr(subs.mrrCents) },
     forecast: monthToDate == null ? null : { forecastCents: forecast(daily, now), monthToDateCents: monthToDate },
     subscribers: { count: subs.subscribers },
@@ -876,7 +912,7 @@ export function buildBoard(state, now) {
       renewals30dPriorCents: w.renewals30dPriorCents,
       yesterdayCents: yesterday(daily, now),
       sameDayLastYearCents: sameWeekdayLastYear(ledger, now),
-      allTimeCents,
+      allTimeCents: w.allTimeCents,
     },
     atRisk: risk,
     cancellations: {

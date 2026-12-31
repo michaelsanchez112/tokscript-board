@@ -1,6 +1,12 @@
 # Tokscript board
 
-The Apple TV KPI board as one web page. A GitHub Actions job reads Lemon Squeezy every 10 minutes, encrypts the board (AES-256-GCM, padded to a fixed size) into `site/data.enc`, and GitHub Pages serves it. The page decrypts it in the browser; the repo and the Pages site hold no readable numbers.
+The Apple TV KPI board as one web page. A GitHub Actions job reads Lemon Squeezy on a roughly ten-minute cycle, encrypts the board (AES-256-GCM, padded to a fixed size) into `site/data.enc`, and GitHub Pages serves it. The page decrypts it in the browser; the repo and the Pages site hold no readable numbers.
+
+## Data and refresh timing
+
+The widget MRR and subscription count follow the iOS widget's per-filter counting rules. The live figures use unique subscriptions whose returned status is active, trial, past due or paused. These can differ when a status query returns an expired subscription. Renewal forecasts use active subscriptions only. All time uses the store revenue total.
+
+The public GitHub environment `board-refresh` has a seven-minute wait timer. After the fetch and cache save, a separate job with no project secrets waits before dispatching one follow-up. A missing or shortened timer stops the chain. Each chain is capped at 144 follow-ups, with an off-peak schedule as a fallback. Runs are serialized, and GitHub queue times vary. Set the repository variable `PAUSE_BOARD_TIMER` to `true` to leave only the schedule, or pass `remaining=0` for a single manual refresh. The browser and TV check for a new snapshot every minute while open.
 
 ## The link is a password
 Open `https://<pages-url>/#k=<DATA_KEY as base64url>`. The `#k=` part is the key: anyone with the full link can read the board, so share it only like a password. The part after `#` is never sent to a server. The page keeps it in the address bar, so bookmarks and home-screen icons work, and also remembers it on each device once it has opened the board.

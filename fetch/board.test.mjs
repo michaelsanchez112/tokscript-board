@@ -247,7 +247,8 @@ function fakeStore() {
     expired: [sub(7, 'expired', 11, { ends_at: iso(NOW - 10 * DAY) }), sub(5, 'expired', 11)],
   };
   const prices = { 10: { unit_price: 12_000, renewal_interval_unit: 'year', renewal_interval_quantity: 1 }, 11: { unit_price: 1_500, renewal_interval_unit: 'month', renewal_interval_quantity: 1 } };
-  return { orders, invoices, subs, prices };
+  const storeData = { id: B.STORE_ID, attributes: { total_revenue: 678_910 } };
+  return { orders, invoices, subs, prices, storeData };
 }
 
 /** A fetch that answers like Lemon Squeezy; `fail(url)` may return a status to send instead. */
@@ -266,7 +267,8 @@ function fakeFetch(store, { fail } = {}) {
     const status = fail?.(url, calls.length);
     if (status) return new Response('{}', { status, headers: status === 429 ? { 'Retry-After': '120' } : {} });
     let body;
-    if (url.pathname === '/v1/orders') body = page(store.orders, url);
+    if (url.pathname === `/v1/stores/${B.STORE_ID}`) body = { data: store.storeData };
+    else if (url.pathname === '/v1/orders') body = page(store.orders, url);
     else if (url.pathname === '/v1/subscription-invoices') {
       const subId = url.searchParams.get('filter[subscription_id]');
       body = page(subId ? store.invoices.filter((i) => String(i.attributes.subscription_id) === subId) : store.invoices, url);
@@ -305,7 +307,7 @@ test('first run publishes a full board, keeps no names, then routine runs fetch 
   assert.deepEqual([board.planSplit.annual, board.planSplit.monthly, board.planSplit.pastDue], [1, 2, 1]);
   assert.equal(board.breakdown.yesterdayCents, 1000);
   assert.equal(board.breakdown.sameDayLastYearCents, 1000);
-  assert.equal(board.breakdown.allTimeCents, 400 * 1000 + 4000);
+  assert.equal(board.breakdown.allTimeCents, store.storeData.attributes.total_revenue, 'store total, distinct from the paid-event ledger');
   assert.equal(board.thisYear.ytdCents, 355 * 1000 + 4000);
   assert.equal(board.revenue30.bars.length, 31);
   assert.equal(board.revenue30.bars.at(-1).cents, 4000);
@@ -321,16 +323,79 @@ test('first run publishes a full board, keeps no names, then routine runs fetch 
   const shape = (o) => (o && typeof o === 'object' && !Array.isArray(o) ? Object.fromEntries(Object.keys(o).sort().map((k) => [k, shape(o[k])])) : null);
   assert.deepEqual(Object.keys(shape(board)), Object.keys(shape(fixtureBoard(NOW))));
 
+  store.orders.push(order('new', NOW + 60_000));
+  store.invoices[0].attributes.status = 'refunded';
   const routine = fakeFetch(store);
-  assert.equal(await B.run(opts(routine.fetchImpl, NOW + 10 * 60_000)), 0);
-  assert.equal(routine.calls.length, 2, 'ten minutes later: only today orders and today invoices');
+  assert.equal(await B.run(opts(routine.fetchImpl, NOW + 5 * 60_000)), 0);
+  assert.equal(routine.calls.length, 2, 'five minutes later: only today orders and today invoices');
   assert.ok(routine.calls[0].startsWith('/v1/orders') && routine.calls[1].startsWith('/v1/subscription-invoices'));
+  const updated = JSON.parse(await read('site/data.enc'));
+  assert.equal(updated.today.todayCents, 3500);
+  assert.equal(updated.revenue30.thirtyDayCents, 30 * 1000 + 3500);
+  assert.equal(updated.breakdown.newOrders30dCents, 30 * 1000 + 3500);
+  assert.equal(updated.breakdown.renewals30dCents, 0);
+  assert.equal(updated.revenue30.monthToDateCents, 21 * 1000 + 3500);
+  assert.equal(updated.forecast.monthToDateCents, updated.revenue30.monthToDateCents);
+  assert.equal(updated.monthVsLast.thisMonth.at(-1), updated.revenue30.monthToDateCents);
 
-  const half = fakeFetch(store);
-  assert.equal(await B.run(opts(half.fetchImpl, NOW + 31 * 60_000)), 0);
-  assert.ok(!half.calls.some((c) => c.includes('status]=expired')), 'expired is weekly');
-  assert.ok(half.calls.some((c) => c.includes('status]=cancelled')), 'cancelled after 30 minutes');
-  assert.ok(!half.calls.some((c) => c.startsWith('/v1/prices/')), 'prices are cached');
+  const details = fakeFetch(store);
+  assert.equal(await B.run(opts(details.fetchImpl, NOW + 10 * 60_000)), 0);
+  assert.ok(!details.calls.some((c) => c.includes('status]=expired')), 'expired is weekly');
+  assert.ok(details.calls.some((c) => c.includes('status]=cancelled')), 'cancelled after 10 minutes');
+  assert.ok(details.calls.some((c) => c.includes('status]=active')));
+  assert.ok(details.calls.includes(`/v1/stores/${B.STORE_ID}`));
+  assert.ok(!details.calls.some((c) => c.startsWith('/v1/prices/')), 'prices are cached');
+  assert.equal(JSON.parse(await read('site/data.enc')).revenue30.thirtyDayCents, updated.revenue30.thirtyDayCents);
+});
+
+test('widget counts each id per filter, including expired results, while live metrics stay unique', async () => {
+  const { opts, read } = await setup();
+  const store = fakeStore();
+  const active = store.subs.active;
+  const expired = active.pop();
+  expired.attributes.first_subscription_item.price_id = 12;
+  store.prices[12] = { unit_price: 714, renewal_interval_unit: 'month', renewal_interval_quantity: 1 };
+  store.subs.past_due.push(expired, expired, active[0]);
+  const fake = fakeFetch(store);
+  assert.equal(await B.run(opts(fake.fetchImpl)), 0);
+  const board = JSON.parse(await read('site/data.enc'));
+  assert.deepEqual(board.mrr, { mrrCents: 5500, widgetCents: 5500 + 714 + 1000, widgetCount: 6 });
+  assert.equal(board.subscribers.count, 4);
+  assert.equal(board.arr.arrCents, 5500 * 12);
+  assert.equal(board.planSplit.total, 4);
+  assert.equal(board.renewalsDue.totalCount, 2);
+  assert.equal(board.atRisk.pastDue, 1);
+  assert.equal(fake.calls.filter((c) => c === '/v1/prices/12').length, 1, 'fetch a widget-only price once');
+});
+
+test('a recent legacy cache refreshes missing widget and revenue fields before publishing', async () => {
+  const { opts, read, root, key } = await setup();
+  const store = fakeStore();
+  assert.equal(await B.run(opts(fakeFetch(store).fetchImpl)), 0);
+  const state = JSON.parse(await read('state.enc'));
+  delete state.subs.widgetCents;
+  delete state.subs.widgetCount;
+  delete state.windows.todayOrdersCents;
+  delete state.windows.todayRenewalsCents;
+  delete state.windows.allTimeCents;
+  await writeFile(path.join(root, 'state.enc'), B.encryptState(key, state));
+  const refresh = fakeFetch(store);
+  assert.equal(await B.run(opts(refresh.fetchImpl, NOW + 60_000)), 0);
+  const board = JSON.parse(await read('site/data.enc'));
+  assert.equal(board.mrr.widgetCents, 6500);
+  assert.equal(board.mrr.widgetCount, 5);
+  assert.equal(board.breakdown.allTimeCents, store.storeData.attributes.total_revenue);
+  assert.ok(refresh.calls.some((c) => c.includes('status]=active')));
+  assert.ok(!refresh.calls.some((c) => c.includes('status]=cancelled')), 'other fresh details kept');
+});
+
+test('store revenue requires a matching store id and integer cents, including zero', async () => {
+  const client = (id, cents) => ({ get: async () => ({ data: { id, attributes: { total_revenue: cents } } }) });
+  await assert.rejects(B.fetchAllTimeCents(client('wrong', 100)), /unexpected store id/);
+  for (const invalid of [null, undefined, '100', 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(B.fetchAllTimeCents(client(B.STORE_ID, invalid)), /invalid total_revenue/);
+  }
+  assert.equal(await B.fetchAllTimeCents(client(B.STORE_ID, 0)), 0);
 });
 
 test('a 429 publishes nothing, keeps the last data, and blocks the next runs without sending', async () => {
@@ -432,8 +497,9 @@ test('a failed history page resumes there next run, after a back-off', async () 
   const orderPages = resumed.calls.filter((c) => c.startsWith('/v1/orders')).map(pageOf);
   assert.deepEqual(orderPages, ['1', '3', '4', '5', '1'], "today's page 1, history from page 3, then the 62-day window (resumed walk)");
   const board = JSON.parse(await read('site/data.enc'));
-  assert.equal(board.breakdown.allTimeCents, 400 * 1000 + 4000, 'no order lost or counted twice');
   const after = JSON.parse(await read('state.enc'));
+  assert.equal(Object.values(after.ledger).reduce((s, cents) => s + cents, board.today.todayCents),
+    400 * 1000 + 4000, 'no order lost or counted twice');
   assert.equal(after.history, null);
   assert.equal(after.failures, null, 'a published run clears the back-off');
   assert.deepEqual([1, 2, 3, 4, 5, 9].map(B.backoffMinutes), [10, 20, 40, 60, 60, 60]);
@@ -522,7 +588,8 @@ test('a short history page is never stored: next stays there and the next run re
   assert.equal(await B.run(opts(shortFetch, NOW + 10 * 60_000)), 0);
   assert.deepEqual(calls.filter((c) => c.startsWith('/v1/orders')).map(pageOf).slice(0, 3), ['1', '2', '3'], "today's page 1, then history from page 2");
   const board = JSON.parse(await read('site/data.enc'));
-  assert.equal(board.breakdown.allTimeCents, 400 * 1000 + 4000);
+  const after = JSON.parse(await read('state.enc'));
+  assert.equal(Object.values(after.ledger).reduce((s, cents) => s + cents, board.today.todayCents), 400 * 1000 + 4000);
 });
 
 test('a resumed history walk fetches the windows instead of reusing it', async () => {
