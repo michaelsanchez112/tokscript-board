@@ -130,7 +130,7 @@ test('dedupe with a duplicated id and a wrong-status row, then the plan split an
   // 9900/12 = 825 (truncated), paused 1500, past due 1500, unpriced skipped.
   assert.equal(B.calculateMRR(live, prices), 825 + 1_500 + 1_500);
   assert.equal(B.calculateMRR([row('w', 'active', { priceId: 13, quantity: 2 })], { 13: { unitPrice: 500, intervalUnit: 'week', intervalQuantity: 1 } }),
-    Math.trunc(1000 / (7 / 30.417)), 'weekly normalised with 30.417, times quantity');
+    Math.round(1000 / (7 / 30.417)), 'weekly normalised with 30.417, times quantity');
 });
 
 test('renewals due across a month end', () => {
@@ -234,12 +234,12 @@ function fakeStore() {
   invoices.push({ id: 'ic', attributes: { status: 'refunded', billing_reason: 'renewal', total_usd: 800, subscription_id: 3, created_at: iso(NOW - 600_000) } });
   const sub = (id, status, priceId, extra = {}) => ({
     id: String(id),
-    attributes: { status, user_name: 'Pat Person', user_email: 'pat@example.com', card_last_four: '4242', product_name: 'Tokscript', variant_name: 'Pro',
+    attributes: { status, store_id: 140224, user_name: 'Pat Person', user_email: 'pat@example.com', card_last_four: '4242', product_name: 'Tokscript', variant_name: 'Pro',
       first_subscription_item: { price_id: priceId, quantity: 1 }, created_at: iso(NOW - 100 * DAY), updated_at: iso(NOW - DAY),
       renews_at: iso(NOW + 2 * DAY), ends_at: null, trial_ends_at: null, ...extra },
   });
   const subs = {
-    active: [sub(1, 'active', 10), sub(2, 'active', 11), sub(1, 'active', 10), sub(9, 'expired', 10)],
+    active: [sub(1, 'active', 10), sub(2, 'active', 11), sub(1, 'active', 10), sub(9, 'expired', 10, { ends_at: iso(NOW - 10 * DAY) })],
     on_trial: [],
     past_due: [sub(3, 'past_due', 11)],
     paused: [sub(4, 'paused', 11)],
@@ -272,7 +272,11 @@ function fakeFetch(store, { fail } = {}) {
     else if (url.pathname === '/v1/subscription-invoices') {
       const subId = url.searchParams.get('filter[subscription_id]');
       body = page(subId ? store.invoices.filter((i) => String(i.attributes.subscription_id) === subId) : store.invoices, url);
-    } else if (url.pathname === '/v1/subscriptions') body = page(store.subs[url.searchParams.get('filter[status]')] ?? [], url);
+    } else if (url.pathname === '/v1/subscriptions') {
+      const all = Object.values(store.subs).flat();
+      body = page(all, url);
+      body.meta.page.total = new Set(all.map(r => r.id)).size;
+    }
     else if (url.pathname.startsWith('/v1/prices/')) body = { data: { id: url.pathname.split('/').pop(), attributes: store.prices[url.pathname.split('/').pop()] } };
     else return new Response('{}', { status: 404 });
     return new Response(JSON.stringify(body), { status: 200 });
@@ -340,15 +344,14 @@ test('first run publishes a full board, keeps no names, then routine runs fetch 
 
   const details = fakeFetch(store);
   assert.equal(await B.run(opts(details.fetchImpl, NOW + 10 * 60_000)), 0);
-  assert.ok(!details.calls.some((c) => c.includes('status]=expired')), 'expired is weekly');
-  assert.ok(details.calls.some((c) => c.includes('status]=cancelled')), 'cancelled after 10 minutes');
-  assert.ok(details.calls.some((c) => c.includes('status]=active')));
+  assert.equal(details.calls.filter(c => c.startsWith('/v1/subscriptions?')).length, 1, 'one store-wide scan');
+  assert.ok(details.calls.some(c => c.includes('store_id]=140224') && c.includes('sort=createdAt')));
   assert.ok(details.calls.includes(`/v1/stores/${B.STORE_ID}`));
   assert.ok(!details.calls.some((c) => c.startsWith('/v1/prices/')), 'prices are cached');
   assert.equal(JSON.parse(await read('site/data.enc')).revenue30.thirtyDayCents, updated.revenue30.thirtyDayCents);
 });
 
-test('widget counts each id per filter, including expired results, while live metrics stay unique', async () => {
+test('one MRR excludes expired and duplicate rows regardless of filter', async () => {
   const { opts, read } = await setup();
   const store = fakeStore();
   const active = store.subs.active;
@@ -359,22 +362,21 @@ test('widget counts each id per filter, including expired results, while live me
   const fake = fakeFetch(store);
   assert.equal(await B.run(opts(fake.fetchImpl)), 0);
   const board = JSON.parse(await read('site/data.enc'));
-  assert.deepEqual(board.mrr, { mrrCents: 5500, widgetCents: 5500 + 714 + 1000, widgetCount: 6 });
+  assert.deepEqual(board.mrr, { mrrCents: 5500, source: 'subscriptions' });
   assert.equal(board.subscribers.count, 4);
   assert.equal(board.arr.arrCents, 5500 * 12);
   assert.equal(board.planSplit.total, 4);
   assert.equal(board.renewalsDue.totalCount, 2);
   assert.equal(board.atRisk.pastDue, 1);
-  assert.equal(fake.calls.filter((c) => c === '/v1/prices/12').length, 1, 'fetch a widget-only price once');
+  assert.equal(fake.calls.filter((c) => c === '/v1/prices/12').length, 0, 'no expired price needed');
 });
 
-test('a recent legacy cache refreshes missing widget and revenue fields before publishing', async () => {
+test('a recent legacy cache refreshes missing annual and revenue fields before publishing', async () => {
   const { opts, read, root, key } = await setup();
   const store = fakeStore();
   assert.equal(await B.run(opts(fakeFetch(store).fetchImpl)), 0);
   const state = JSON.parse(await read('state.enc'));
-  delete state.subs.widgetCents;
-  delete state.subs.widgetCount;
+  delete state.subs.arrCents;
   delete state.windows.todayOrdersCents;
   delete state.windows.todayRenewalsCents;
   delete state.windows.allTimeCents;
@@ -382,10 +384,10 @@ test('a recent legacy cache refreshes missing widget and revenue fields before p
   const refresh = fakeFetch(store);
   assert.equal(await B.run(opts(refresh.fetchImpl, NOW + 60_000)), 0);
   const board = JSON.parse(await read('site/data.enc'));
-  assert.equal(board.mrr.widgetCents, 6500);
-  assert.equal(board.mrr.widgetCount, 5);
+  assert.equal(board.mrr.mrrCents, 5500);
+  assert.equal(board.arr.arrCents, 66000);
   assert.equal(board.breakdown.allTimeCents, store.storeData.attributes.total_revenue);
-  assert.ok(refresh.calls.some((c) => c.includes('status]=active')));
+  assert.ok(refresh.calls.some((c) => c.startsWith('/v1/subscriptions?')));
   assert.ok(!refresh.calls.some((c) => c.includes('status]=cancelled')), 'other fresh details kept');
 });
 
@@ -624,4 +626,41 @@ test('state.enc is padded to whole MiB, and unpadded state still loads', async (
   const calls = fakeFetch(fakeStore());
   assert.equal(await B.run(opts(calls.fetchImpl)), 3, 'the unpadded file was read (its block applied)');
   assert.equal(calls.calls.length, 0);
+});
+
+test('records use completed store days, full months, first threshold dates and half-open paid access', () => {
+  const first = day0('2026-02-01');
+  const now = day0('2026-03-02');
+  const ledger = Object.fromEntries(Array.from({length: 28}, (_, i) => [B.dayKey(first + i * DAY), 10_000]));
+  ledger['2026-03-01'] = 400_000;
+  ledger['2026-03-02'] = 5_000_000;
+  const rows = [
+    {id:'1',createdAt:first,endsAt:first+DAY,status:'expired'},
+    {id:'2',createdAt:first+DAY,endsAt:now+DAY,status:'cancelled'},
+    {id:'3',createdAt:first+3*DAY,endsAt:null,status:'active'},
+  ];
+  const r = B.milestones(ledger,[...rows,rows[0]],now);
+  assert.deepEqual(r.bestMonth,{day:first,value:280_000});
+  assert.equal(r.bestDays[0].value,400_000);
+  assert.deepEqual(r.peak,{day:first+3*DAY,value:2});
+  assert.equal(r.accessNow,2);
+  assert.deepEqual(r.revenueMarks.at(-1),{day:first+9*DAY,value:100_000});
+  assert.equal(r.starts[0].value,1);
+  delete ledger['2026-02-02'];
+  assert.equal(B.milestones(ledger,rows,now).bestMonth,null);
+  rows[0].endsAt=null;
+  assert.equal(B.milestones(ledger,rows,now).peak,null);
+});
+
+test('annual plan fractions are retained through portfolio summation', () => {
+  const rows = Array.from({length: 3}, (_, i) => row(String(i), 'active', {priceId: 10}));
+  const prices = { 10: { unitPrice: 2500, intervalUnit: 'year', intervalQuantity: 1 } };
+  assert.equal(B.calculateMRR(rows, prices), 625);
+  assert.equal(B.calculateMRR(rows, prices, 12), 7500);
+});
+test('reject incomplete or cross-store subscription histories', async () => {
+  const body = {data:[], meta:{page:{lastPage:1,total:1}}};
+  await assert.rejects(B.fetchSubscriptions(pagesClient([body])), /incomplete/);
+  body.data.push({id:'9', attributes:{status:'active', store_id:1}});
+  await assert.rejects(B.fetchSubscriptions(pagesClient([body])), /scope/);
 });

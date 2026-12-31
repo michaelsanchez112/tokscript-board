@@ -14,7 +14,7 @@
 //   live. A 429 or a back-off wait exits 0 with `published=false` for the workflow.
 // - Logs carry part names, "ok", endpoint paths and HTTP statuses only: no counts, no
 //   response bodies (the repo and its Actions logs are public).
-// - Live rows require a live status and a unique id. Widget figures dedupe within each query.
+// - Live rows require a live status and a unique id.
 // - No customer name or email is ever kept: every response is reduced to the fields
 //   below the moment it is parsed.
 
@@ -34,7 +34,6 @@ export const STAYED_LABELS = ['Under 1 mo', '1-2 mo', '3-5 mo', '6-11 mo', '12+ 
 export const SHOWN_CANCEL_ROWS = 5;
 
 const DETAILS_MAX_AGE = 10 * MIN;
-const EXPIRED_MAX_AGE = 7 * DAY;
 const HISTORY_DAYS = 62;
 const SALES_WINDOW = 48 * 3_600_000;
 
@@ -312,8 +311,8 @@ export function yearToDatePrior(ledger, now) {
   return before == null ? null : before + partial;
 }
 
-/** StoreDataManager `calculateMRR`: each row's price normalised to monthly, truncated per row. */
-export function calculateMRR(rows, prices) {
+/** Normalize first, then round once across the portfolio to avoid losing fractions of annual prices. */
+export function calculateMRR(rows, prices, periods = 1) {
   let total = 0;
   for (const row of rows) {
     const price = priceOf(row, prices);
@@ -327,9 +326,9 @@ export function calculateMRR(rows, prices) {
       case 'day': months = qty / 30.417; break;
       default: months = 1;
     }
-    total += Math.trunc((price.unitPrice * (row.quantity ?? 1)) / months);
+    total += (price.unitPrice * (row.quantity ?? 1)) / months;
   }
-  return total;
+  return Math.round(total * periods);
 }
 
 // MARK: - Windows (PhoneStatsLoader.loadWindows + tvApplyingPriors)
@@ -420,7 +419,7 @@ export function emptyState() {
     paidCentsById: {}, // cancelled subscription id -> paid invoices summed
     today: null,       // { at, cents }
     windows: null,     // computeWindows() minus days
-    subs: null,        // { at, live, mrrCents, subscribers, widgetCents, widgetCount }
+    subs: null,        // { at, live, mrrCents, subscribers, arrCents }
     cancelled: null,   // { at, rows }
     expired: null,     // { at, rows }
     sales: { events: [], coveredFrom: null, coveredThrough: null, lastWindowSaleAt: null },
@@ -669,17 +668,24 @@ export function subRow(r) {
 
 /** Every subscription under one status filter, all pages. */
 export async function fetchSubscriptions(client, status) {
-  const query = `/subscriptions?filter[store_id]=${STORE_ID}&filter[status]=${status}&page[size]=100`;
+  const suffix = status ? `&filter[status]=${status}` : '&sort=createdAt';
+  const query = `/subscriptions?filter[store_id]=${STORE_ID}${suffix}&page[size]=100`;
   const label = pathLabel(query);
   const rows = [];
+  let expected;
   for (let page = 1; ; page++) {
     const body = await client.get(`${query}&page[number]=${page}`);
+    if (!status && page === 1) expected = body?.meta?.page?.total;
     const data = listOf(body, label);
     for (const r of data) {
       if (!r || r.id == null || !r.attributes || typeof r.attributes.status !== 'string') throw malformed(label, 'row without id or status');
+      if (!status && (String(r.attributes.store_id) !== STORE_ID || r.attributes.test_mode)) throw malformed(label, 'unexpected subscription scope');
       rows.push(subRow(r));
     }
-    if (pagingDone(body, page, data.length, label)) return rows;
+    if (pagingDone(body, page, data.length, label)) {
+      if (!status && (!Number.isSafeInteger(expected) || dedupe(rows).length < expected)) throw malformed(label, 'incomplete subscription history');
+      return rows;
+    }
   }
 }
 
@@ -806,41 +812,27 @@ export async function refresh(state, client, now, log, persist = async () => {},
   w.todayOrdersCents = ordersCents;
   w.todayRenewalsCents = renewalsCents;
 
-  // Subscriptions and their prices: every 10 minutes.
+  // One complete store scan for current status and historical terms. Status
+  // filters overlap and can even return expired subscriptions as past due.
   progress.part = 'subscriptions';
-  if (state.subs?.widgetCents == null || state.subs.widgetCount == null || isStale(state.subs.at, DETAILS_MAX_AGE, now)) {
-    const fetched = [];
-    const widget = [];
-    for (const status of LIVE_STATUSES) {
-      const rows = await fetchSubscriptions(client, status);
-      fetched.push(...rows);
-      // PhoneStatsLoader counts an id once per filter, even when its returned
-      // status differs from the filter or the id also appears in another filter.
-      widget.push(...dedupe(rows));
-    }
-    const live = dedupe(fetched, LIVE_STATUSES);
-    const priceIds = new Set([...live, ...widget].map((r) => r.priceId).filter((id) => id != null));
-    const missing = [...priceIds].filter((id) => !state.prices[String(id)]);
-    for (const id of missing) state.prices[String(id)] = await fetchPrice(client, id);
+  if (state.subs?.arrCents == null || isStale(state.subs.at, DETAILS_MAX_AGE, now)) {
+    const all = dedupe(await fetchSubscriptions(client));
+    const live = all.filter(r => LIVE_STATUSES.has(r.status) && (r.endsAt == null || r.endsAt > now));
+    if (live.some(r => r.priceId == null)) throw malformed('/subscriptions', 'missing live price');
+    const priceIds = new Set(live.map(r => r.priceId));
+    for (const id of priceIds) if (!state.prices[String(id)]) state.prices[id] = await fetchPrice(client, id);
     state.subs = {
-      at: now, live, mrrCents: calculateMRR(live, state.prices), subscribers: live.length,
-      widgetCents: calculateMRR(widget, state.prices), widgetCount: widget.length,
+      at: now, live, mrrCents: calculateMRR(live, state.prices), arrCents: calculateMRR(live, state.prices, 12),
+      subscribers: live.length,
     };
+    state.cancelled = { at: now, rows: all.filter(r => r.status === 'cancelled') };
+    state.expired = { at: now, rows: all.filter(r => r.status === 'expired') };
+    // Unpaid and suspended rows without a known access end cannot establish coverage.
+    state.otherStarts = all.filter(r => !LIVE_STATUSES.has(r.status) && !['cancelled','expired'].includes(r.status))
+      .map(r => ({ id: r.id, status: r.status, createdAt: r.createdAt, endsAt: r.endsAt }));
   }
 
-  // Cancelled (still in paid time): every 10 minutes, same UTC day.
-  progress.part = 'cancelled';
-  if (isStale(state.cancelled && state.cancelled.at, DETAILS_MAX_AGE, now)) {
-    state.cancelled = { at: now, rows: dedupe(await fetchSubscriptions(client, 'cancelled'), new Set(['cancelled'])) };
-  }
-
-  // Expired: at most weekly.
-  progress.part = 'expired';
-  if (!state.expired || state.expired.at == null || state.expired.at > now || now - state.expired.at >= EXPIRED_MAX_AGE) {
-    state.expired = { at: now, rows: dedupe(await fetchSubscriptions(client, 'expired'), new Set(['expired'])) };
-  }
-
-  // Paid time that ended since the last read counts as left, between weekly expired reads.
+  // Retire cancellations as soon as the paid term ends, even on a sales-only refresh.
   retireEnded(state.cancelled, state.expired, now);
 
   // Paid amounts for the shown cancelled rows, once each.
@@ -850,6 +842,63 @@ export async function refresh(state, client, now, log, persist = async () => {},
   }
 }
 
+
+// Revenue days are the store's accounting dates. Only completed days can set
+// sales records. Never infer a zero for an unobserved day or an incomplete month.
+export function milestones(ledger, subscriptions, now) {
+  const today = dayStart(now);
+  const days = Object.entries(ledger).map(([key, value]) => ({ day: keyDay(key), value }))
+    .filter(r => r.day < today).sort((a, b) => a.day - b.day);
+  const months = new Map();
+  const revenueMarks = [];
+  const goals = [1_000, 5_000, 10_000, 25_000, 50_000, 100_000, 150_000, 200_000, 250_000, 500_000, 1_000_000];
+  let amount = 0, contiguous = true;
+  for (const [i, r] of days.entries()) {
+    if (!Number.isSafeInteger(r.value) || (i > 0 && r.day !== days[i - 1].day + DAY)) contiguous = false;
+    const key = monthStart(r.day);
+    const month = months.get(key) ?? { day: key, value: 0, size: 0 };
+    if (Number.isSafeInteger(r.value)) { month.size++; month.value += r.value; }
+    months.set(key, month);
+    if (contiguous) {
+      amount += r.value;
+      while (goals.length && amount >= goals[0] * 100) revenueMarks.push({ day: r.day, value: goals.shift() * 100 });
+    }
+  }
+  const closed = [...months.values()].filter(m => m.size === daysInMonth(m.day))
+    .map(({ day, value }) => ({ day, value }));
+  const ranked = list => [...list].sort((a, b) => b.value - a.value || a.day - b.day).slice(0, 5);
+  // Sweep [created_at, ends_at) ranges. This counts subscriptions with access,
+  // including cancellations through their paid-through date. A status today
+  // cannot tell us the auto-renewal state on a past date.
+  const events = new Map(), starts = new Map();
+  const change = (t, n) => events.set(t, (events.get(t) ?? 0) + n);
+  let complete = true;
+  for (const r of dedupe(subscriptions)) {
+    if (r.createdAt == null || (r.endsAt == null && ['expired', 'cancelled'].includes(r.status))) {
+      complete = false;
+      continue;
+    }
+    if (r.createdAt > now) continue;
+    const d = dayStart(r.createdAt);
+    if (d < today) starts.set(d, (starts.get(d) ?? 0) + 1);
+    if (!LIVE_STATUSES.has(r.status) && r.endsAt == null) continue;
+    if (r.endsAt != null && r.endsAt <= r.createdAt) continue;
+    change(r.createdAt, 1);
+    if (r.endsAt != null && r.endsAt <= now) change(r.endsAt, -1);
+  }
+  let count = 0, peak = null;
+  for (const [at, delta] of [...events].sort(([a], [b]) => a - b)) {
+    count += delta;
+    if (count > (peak?.value ?? 0)) peak = { day: dayStart(at), value: count };
+  }
+  return {
+    since: days[0]?.day ?? null, bestMonth: ranked(closed)[0] ?? null,
+    months: closed.slice(-12), bestDays: ranked(days.filter(r => Number.isSafeInteger(r.value))),
+    peak: complete ? peak : null, accessNow: complete ? count : null,
+    starts: complete ? ranked([...starts].map(([day, value]) => ({ day, value }))) : [],
+    revenueMarks: revenueMarks.slice(-5).reverse(),
+  };
+}
 
 // MARK: - Board (TVBoardBuilder.build)
 
@@ -879,9 +928,10 @@ export function buildBoard(state, now) {
     v: 1,
     generatedAt: new Date(now).toISOString(),
     basisDay: todayStart,
+    records: milestones(ledger, [...subs.live, ...cancelled.rows, ...expired.rows, ...(state.otherStarts ?? [])], now),
     today: { todayCents, lastSaleAt: lastSaleAt ?? null, salesLast3h },
-    mrr: { mrrCents: subs.mrrCents, widgetCents: subs.widgetCents, widgetCount: subs.widgetCount },
-    arr: { arrCents: arr(subs.mrrCents) },
+    mrr: { mrrCents: subs.mrrCents, source: 'subscriptions' },
+    arr: { arrCents: subs.arrCents ?? arr(subs.mrrCents) },
     forecast: monthToDate == null ? null : { forecastCents: forecast(daily, now), monthToDateCents: monthToDate },
     subscribers: { count: subs.subscribers },
     thisYear: ytd == null ? null : { ytdCents: ytd, priorCents: yearToDatePrior(ledger, now) },

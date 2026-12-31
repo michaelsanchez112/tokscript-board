@@ -171,10 +171,15 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     return (r < 0 ? '-' : '') + '$' + Math.abs(r).toLocaleString('en-US');
   }
   const count = (n) => n.toLocaleString('en-US');
-  const clock = (t) => { const d = new Date(t); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
-  const sameLocalDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
-  const when = (t, now) => (sameLocalDay(t, now) ? clock(t) : `${MON[new Date(t).getMonth()]} ${new Date(t).getDate()}`);
-  const asOf = (t) => `as of ${MON[new Date(t).getMonth()]} ${new Date(t).getDate()} ${clock(t)}`;
+  // Fixed PST keeps the store's midnight UTC boundary at 4 PM all year.
+  const pst = t => new Date(t - 8 * 3600000);
+  const clock = t => {
+    const d = pst(t), hour = d.getUTCHours();
+    return (hour % 12 || 12) + ':' + pad2(d.getUTCMinutes()) + (hour < 12 ? ' AM' : ' PM');
+  };
+  const sameLocalDay = (a, b) => pst(a).toISOString().slice(0, 10) === pst(b).toISOString().slice(0, 10);
+  const when = (t, now) => sameLocalDay(t, now) ? clock(t) : utcDay(+pst(t));
+  const asOf = t => `as of ${utcDay(+pst(t))} ${clock(t)}`;
   const utcDay = (t) => `${MON[new Date(t).getUTCMonth()]} ${new Date(t).getUTCDate()}`;
   const utcWeekdayDay = (t) => `${WD[new Date(t).getUTCDay()]}, ${utcDay(t)}`;
   const utcMonthStart = (t) => { const d = new Date(t); return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1); };
@@ -353,13 +358,13 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     const basis = b ? b.basisDay : Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), new Date(now).getUTCDate());
     // Yesterday's money is never shown as today's.
     const newDay = b ? staleness(b, now).newDay : false;
-    return kpi('Revenue today', b && b.today, (v) => (newDay ? null : money(v.todayCents)), () => `since ${clock(basis)} · UTC day`)
-      + kpi('MRR · widget', b && b.mrr, (v) => money(v.widgetCents == null ? v.mrrCents : v.widgetCents), (v) => money(v.mrrCents) + ' live MRR')
-      + kpi('ARR · widget', b && b.arr, (v) => money(b.mrr.widgetCents == null ? v.arrCents : b.mrr.widgetCents * 12), (v) => money(v.arrCents) + ' live ARR')
+    return kpi('Revenue today', b && b.today, (v) => (newDay ? null : money(v.todayCents)), () => 'Resets at 4 PM PST')
+      + kpi('MRR', b && b.mrr, (v) => money(v.mrrCents), () => 'Live plan value per month')
+      + kpi('ARR', b && b.arr, (v) => money(v.arrCents), () => 'Annualized plan value')
       + kpi(`${MONTH[new Date(basis).getUTCMonth()]} forecast`, b && b.forecast,
         (v) => (v.forecastCents == null ? null : money(v.forecastCents)), (v) => `${money(v.monthToDateCents)} so far`,
         { progress: (v) => (v.forecastCents > 0 ? v.monthToDateCents / v.forecastCents : null) })
-      + kpi('Live subscriptions', b && b.subscribers, (v) => count(v.count), () => b.mrr.widgetCount == null ? 'unique subscriptions' : count(b.mrr.widgetCount) + ' on widget')
+      + kpi('Live subscriptions', b && b.subscribers, (v) => count(v.count), () => 'Includes past due')
       + kpi('This year', b && b.thisYear, (v) => money(v.ytdCents), () => 'since Jan 1', { pct: (v) => change(v.ytdCents, v.priorCents) });
   }
 
@@ -518,7 +523,7 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
     }
     return `<header><div class="brand"><img src="${LOGO}" alt=""><span class="bn">Tokscript</span><span class="legend">▲▼ change against the period before</span></div>`
       + (status ? `<div class="status${status.grey ? ' grey' : ''}">${esc(status.text)}</div>` : '')
-      + `<div class="hright">${pulse}<span class="clock">${clock(now)}</span></div></header>`;
+      + `<div class="hright">${pulse}<span class="clock">${clock(now)} PST</span></div></header>`;
   }
 
   let renderedMinute = null;

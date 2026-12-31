@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { encryptBoard, paidShares, dayStart, dayKey, monthStart, daysInMonth, STAYED_LABELS } from './board.mjs';
+import { encryptBoard, milestones, paidShares, dayStart, dayKey, monthStart, daysInMonth, STAYED_LABELS } from './board.mjs';
 
 const DAY = 86_400_000;
 const MIN = 60_000;
@@ -61,6 +61,7 @@ export function fixtureBoard(now = Date.now()) {
   return {
     v: 1,
     generatedAt: new Date(now).toISOString(),
+    records: milestones(daily, [], now),
     basisDay: basis,
     today: { todayCents, lastSaleAt: now - 38 * MIN, salesLast3h: 2 },
     mrr: { mrrCents: 642_050 },
