@@ -103,6 +103,49 @@ export function planSplit(rows, prices) {
   return split;
 }
 
+// Membership count by billing interval. Payment status is an independent
+// dimension: a late monthly payment is still a monthly plan.
+export function planMix(live, prices, orders, now) {
+  if (!orders) return null;
+  const mix = { annual: 0, monthly: 0, other: 0, lifetime: 0, lifetimeCents: 0,
+    lifetime30d: 0, lifetime30dCents: 0, bestLifetimeDay: null };
+  for (const row of live) {
+    const unit = priceOf(row, prices)?.intervalUnit;
+    if (unit === 'year') mix.annual++;
+    else if (unit === 'month') mix.monthly++;
+    else mix.other++;
+  }
+  const byDay = new Map();
+  const today = dayStart(now);
+  for (const [at, cents, quantity] of Object.values(orders)) {
+    mix.lifetime += quantity;
+    mix.lifetimeCents += cents;
+    if (at >= today - 30 * DAY) {
+      mix.lifetime30d += quantity;
+      mix.lifetime30dCents += cents;
+    }
+    const day = dayStart(at);
+    if (day < today) byDay.set(day, (byDay.get(day) ?? 0) + quantity);
+  }
+  for (const [day, value] of byDay) {
+    const best = mix.bestLifetimeDay;
+    if (!best || value > best.value || (value === best.value && day < best.day)) mix.bestLifetimeDay = { day, value };
+  }
+  mix.total = live.length + mix.lifetime;
+  return mix;
+}
+
+// Replace the observed date range so refunds disappear and repeated refreshes
+// cannot double-count a purchase. Only the encrypted state contains order IDs.
+function replaceLifetime(state, rows, from, now) {
+  const prior = Object.entries(state.lifetime?.orders ?? {}).filter(([, [at]]) => at < from);
+  const orders = Object.fromEntries(prior);
+  for (const row of rows) {
+    if (row.lifetime) orders[row.id] = [row.at, row.cents, row.lifetime];
+  }
+  state.lifetime = { fullAt: from === 0 ? now : state.lifetime?.fullAt, orders };
+}
+
 export function planLabel(row, prices) {
   switch (priceOf(row, prices)?.intervalUnit) {
     case 'year': return 'Annual';
@@ -415,6 +458,7 @@ export function emptyState() {
     blockedUntil: null,
     ledger: {},        // complete UTC days: dayKey -> cents
     ledgerThrough: null,
+    lifetime: null,    // encrypted order ID -> [time, paid cents, units] and last complete scan
     prices: {},        // priceId -> { unitPrice, intervalUnit, intervalQuantity }
     paidCentsById: {}, // cancelled subscription id -> paid invoices summed
     today: null,       // { at, cents }
@@ -639,7 +683,19 @@ const INVOICES_QUERY = `/subscription-invoices?filter[store_id]=${STORE_ID}&filt
 const slimSale = (r, at, label) => ({ id: String(r.id), at, cents: money(r.attributes, label) });
 
 export function fetchPaidOrders(client, since, opts) {
-  return pagesSince(client, ORDERS_QUERY, since, (a) => a.status === 'paid', slimSale, opts);
+  return pagesSince(client, ORDERS_QUERY, since, (a) => a.status === 'paid', (r, at, label) => {
+    const sale = slimSale(r, at, label);
+    const a = r.attributes;
+    const item = a.first_order_item;
+    if (a.store_id != null && String(a.store_id) !== STORE_ID) throw malformed(label, 'unexpected store');
+    // Only the two verified one-time Tokscript products, never an unrelated bundle.
+    if (item && ['1034410', '1300197'].includes(String(item.product_id))
+        && !a.test_mode && !item.test_mode && !a.refunded && sale.cents > 0) {
+      if (!Number.isSafeInteger(item.quantity) || item.quantity < 1) throw malformed(label, 'invalid lifetime quantity');
+      sale.lifetime = item.quantity;
+    }
+    return sale;
+  }, opts);
 }
 
 /** Paid, non-initial invoices (filter[status]=paid also returns charged-back ones, so the status is checked too). */
@@ -753,8 +809,9 @@ export async function refresh(state, client, now, log, persist = async () => {},
   if (!ledgerJoins) {
     // Window events are reused only from a walk that started in this run; a resumed walk
     // holds days fetched in earlier runs, so the windows are fetched fresh then.
+    if (state.history && !state.history.hasPlans) state.history = null;
     const startedHere = !state.history;
-    if (!state.history) state.history = { orders: { next: 1, done: false, events: {} }, invoices: { next: 1, done: false, events: {} } };
+    if (!state.history) state.history = { hasPlans: true, orders: { next: 1, done: false, events: {} }, invoices: { next: 1, done: false, events: {} } };
     const parts = [['orders', fetchPaidOrders], ['invoices', fetchRenewalInvoices]];
     for (const [name, fetcher] of parts) {
       const part = state.history[name];
@@ -762,7 +819,7 @@ export async function refresh(state, client, now, log, persist = async () => {},
       await fetcher(client, 0, {
         startPage: part.next,
         onPage: async (rows, page) => {
-          for (const e of rows) part.events[e.id] = [e.at, e.cents];
+          for (const e of rows) part.events[e.id] = [e.at, e.cents, e.lifetime ?? 0];
           part.next = page + 1;
           await persist();
         },
@@ -770,9 +827,10 @@ export async function refresh(state, client, now, log, persist = async () => {},
       part.done = true;
       await persist();
     }
-    const events = (part) => Object.entries(part.events).map(([id, [at, cents]]) => ({ id, at, cents }));
+    const events = (part) => Object.entries(part.events).map(([id, [at, cents, lifetime]]) => ({ id, at, cents, lifetime }));
     const orders = events(state.history.orders);
     const invoices = events(state.history.invoices);
+    replaceLifetime(state, orders, 0, now);
     const all = [...orders, ...invoices];
     const first = all.reduce((min, e) => Math.min(min, e.at), todayStart);
     state.ledger = completedDays(all, first, todayStart);
@@ -784,10 +842,15 @@ export async function refresh(state, client, now, log, persist = async () => {},
 
   // The 62-day window: every 10 minutes (or reused from this run's history).
   progress.part = 'windows';
-  if (windowEvents || forceWindows || state.windows?.todayOrdersCents == null || state.windows.todayRenewalsCents == null
+  // Backfill existing installations once. Recheck old refunds daily using the
+  // same orders walk as the regular window, without repeating invoice history.
+  const fullOrders = !state.lifetime?.fullAt || now - state.lifetime.fullAt >= DAY;
+  if (fullOrders || windowEvents || forceWindows || state.windows?.todayOrdersCents == null || state.windows.todayRenewalsCents == null
       || state.windows.allTimeCents == null || isStale(state.windows.at, DETAILS_MAX_AGE, now)) {
     if (!windowEvents) {
-      windowEvents = { orders: await fetchPaidOrders(client, historyStart), invoices: await fetchRenewalInvoices(client, historyStart) };
+      const orders = await fetchPaidOrders(client, fullOrders ? 0 : historyStart);
+      replaceLifetime(state, orders, fullOrders ? 0 : historyStart, now);
+      windowEvents = { orders: orders.filter(e => e.at >= historyStart), invoices: await fetchRenewalInvoices(client, historyStart) };
     }
     const { days, ...windows } = computeWindows(windowEvents.orders, windowEvents.invoices, now);
     windows.allTimeCents = await fetchAllTimeCents(client);
@@ -802,6 +865,7 @@ export async function refresh(state, client, now, log, persist = async () => {},
 
   // Replace today's contribution even on a cheap refresh. Keep the full window's
   // timestamp so frequent Today requests cannot postpone the next details fetch.
+  replaceLifetime(state, todayOrders, todayStart, now);
   const w = state.windows;
   const orderDelta = ordersCents - w.todayOrdersCents;
   const renewalDelta = renewalsCents - w.todayRenewalsCents;
@@ -949,7 +1013,8 @@ export function buildBoard(state, now) {
       bestDay: bestDay(daily, now),
     },
     monthVsLast: running == null ? null : { ...running, daysInThisMonth: daysInMonth(todayStart) },
-    planSplit: planSplit(subs.live, prices),
+    planSplit: planSplit(subs.live, prices), // Legacy clients still expect status buckets.
+    planMix: planMix(subs.live, prices, state.lifetime?.orders, now),
     renewalsDue: {
       days: renewalDays,
       totalCount: renewalDays.reduce((s, d) => s + d.count, 0),

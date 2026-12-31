@@ -664,3 +664,43 @@ test('reject incomplete or cross-store subscription histories', async () => {
   body.data.push({id:'9', attributes:{status:'active', store_id:1}});
   await assert.rejects(B.fetchSubscriptions(pagesClient([body])), /scope/);
 });
+
+test('paid Lifetime variants, plan intervals and past due are independent of recurring revenue', async () => {
+  const {opts, read, key, root} = await setup();
+  const store = fakeStore();
+  const life = (id, at, product_id, extra = {}) => order(id, at, {
+    store_id: 140224, first_order_item: {product_id, quantity: 1}, ...extra,
+  });
+  store.orders.push(
+    life('old', NOW-100*DAY, 1034410), life('old', NOW-100*DAY, 1034410),
+    life('flash', NOW-15*DAY, 1300197, {first_order_item: {product_id: 1300197, quantity: 2}}),
+    life('free', NOW-DAY, 1300197, {total_usd:0}),
+    life('unrelated', NOW-DAY, 644832), life('refund', NOW-DAY, 1300197, {status:'refunded'}),
+    life('comped', NOW-DAY, 1034410, {test_mode:true}),
+  );
+  assert.equal(await B.run(opts(fakeFetch(store).fetchImpl)),0);
+  const board = JSON.parse(await read('site/data.enc'));
+  assert.deepEqual(board.planMix, {annual:1,monthly:3,other:0,lifetime:3,lifetimeCents:2000,
+    total:7,lifetime30d:2,lifetime30dCents:1000,bestLifetimeDay:{day:B.dayStart(NOW-15*DAY),value:2}});
+  assert.equal(board.atRisk.pastDue,1);
+  assert.equal(board.mrr.mrrCents,5500);
+  assert.equal(board.arr.arrCents,66000);
+  assert.equal(board.subscribers.count,4);
+  assert.equal(board.renewalsDue.totalCount,2);
+  assert.equal(board.planMix.total,board.subscribers.count+board.planMix.lifetime);
+  const state = JSON.parse(await read('state.enc'));
+  delete state.lifetime;
+  await writeFile(path.join(root,'state.enc'), B.encryptState(key,state));
+  assert.equal(await B.run(opts(fakeFetch(store).fetchImpl,NOW+60000)),0);
+  assert.deepEqual(JSON.parse(await read('site/data.enc')).planMix,board.planMix);
+  store.orders.push(life('today', NOW+90000, 1034410));
+  const fast=fakeFetch(store);
+  assert.equal(await B.run(opts(fast.fetchImpl,NOW+120000)),0);
+  assert.equal(fast.calls.length,2);
+  assert.equal(JSON.parse(await read('site/data.enc')).planMix.lifetime,4);
+  for (const item of store.orders) if (['old','today'].includes(item.id)) item.attributes.status='refunded';
+  assert.equal(await B.run(opts(fakeFetch(store).fetchImpl,NOW+180000)),0);
+  assert.equal(JSON.parse(await read('site/data.enc')).planMix.lifetime,3);
+  assert.equal(await B.run(opts(fakeFetch(store).fetchImpl,NOW+DAY+120000)),0);
+  assert.equal(JSON.parse(await read('site/data.enc')).planMix.lifetime,2);
+});

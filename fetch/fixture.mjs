@@ -82,6 +82,8 @@ export function fixtureBoard(now = Date.now()) {
       bestDay: best,
     },
     monthVsLast: { thisMonth: running(mStart, dom), lastMonth: running(lastStart, daysInMonth(lastStart)), daysInThisMonth: daysInMonth(basis) },
+    planMix: { annual: 902, monthly: 416, other: 0, lifetime: 182, total: 1500,
+      lifetimeCents: 1255800, lifetime30d: 10, lifetime30dCents: 69000, bestLifetimeDay: { day: basis - 32 * DAY, value: 16 } },
     planSplit: { annual: 902, monthly: 391, pastDue: 25, other: 0, total: 1_318 },
     renewalsDue: {
       days: renewalDays,

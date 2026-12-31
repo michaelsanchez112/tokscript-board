@@ -399,10 +399,10 @@ header{position:relative;flex:none;height:calc(2.6*var(--u));display:flex;align-
         ], [6, 5]);
     }, { caption: 'against last month' });
 
-    const plan = titled('s3', 'Subscribers by plan', C.sub, b && b.planSplit, (v) => {
+    const plan = titled('s3', 'Plan mix', C.sub, b && b.planMix, (v) => {
       const total = Math.max(1, v.total);
-      const parts = [['Annual', v.annual, C.sub], ['Monthly', v.monthly, C.subMid], ['Past due', v.pastDue, C.down], ['Other', v.other, C.subDark]].filter((p) => p[1] > 0);
-      return head(count(v.total))
+      const parts = [['Annual', v.annual, C.sub], ['Monthly', v.monthly, C.subMid], ['Lifetime', v.lifetime, C.lemon], ['Other', v.other, C.subDark]].filter((p) => p[1] > 0);
+      return head(count(v.total), null, 'plans')
         + `<div class="split">${parts.map((p) => `<i style="flex-grow:${Number(p[1]) || 0};background:${p[2]}"></i>`).join('')}</div>`
         + rows(parts.map((p) => ({ label: p[0], value: count(p[1]), swatch: p[2], share: `${Math.round((p[1] / total) * 100)}%` })), 2.0);
     });
