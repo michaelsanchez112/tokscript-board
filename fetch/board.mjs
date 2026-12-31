@@ -30,8 +30,6 @@ const MIN = 60_000;
 
 export const LIVE_STATUSES = new Set(['active', 'on_trial', 'past_due', 'paused']);
 export const STAYED_LABELS = ['Under 1 mo', '1-2 mo', '3-5 mo', '6-11 mo', '12+ mo'];
-/** Latest cancelled rows shown (each costs one invoice call, once). */
-export const SHOWN_CANCEL_ROWS = 5;
 
 const DETAILS_MAX_AGE = 10 * MIN;
 const HISTORY_DAYS = 62;
@@ -144,16 +142,6 @@ function replaceLifetime(state, rows, from, now) {
     if (row.lifetime) orders[row.id] = [row.at, row.cents, row.lifetime];
   }
   state.lifetime = { fullAt: from === 0 ? now : state.lifetime?.fullAt, orders };
-}
-
-export function planLabel(row, prices) {
-  switch (priceOf(row, prices)?.intervalUnit) {
-    case 'year': return 'Annual';
-    case 'month': return 'Monthly';
-    case 'week': return 'Weekly';
-    case 'day': return 'Daily';
-    default: return row.planHint ?? 'Other';
-  }
 }
 
 /** LemonModels.swift `PlanLabel.make`. */
@@ -460,7 +448,7 @@ export function emptyState() {
     ledgerThrough: null,
     lifetime: null,    // encrypted order ID -> [time, paid cents, units] and last complete scan
     prices: {},        // priceId -> { unitPrice, intervalUnit, intervalQuantity }
-    paidCentsById: {}, // cancelled subscription id -> paid invoices summed
+
     today: null,       // { at, cents }
     windows: null,     // computeWindows() minus days
     subs: null,        // { at, live, mrrCents, subscribers, arrCents }
@@ -752,22 +740,6 @@ export async function fetchPrice(client, id) {
   return { unitPrice: a.unit_price, intervalUnit: a.renewal_interval_unit || null, intervalQuantity: a.renewal_interval_quantity || null };
 }
 
-/** Every paid invoice of one subscription (initial included), summed. */
-export async function fetchPaidCents(client, subscriptionId) {
-  const query = `/subscription-invoices?filter[subscription_id]=${subscriptionId}&filter[status]=paid&page[size]=100`;
-  const label = pathLabel(query);
-  let cents = 0;
-  for (let page = 1; ; page++) {
-    const body = await client.get(`${query}&page[number]=${page}`);
-    const data = listOf(body, label);
-    for (const r of data) {
-      if (!r || !r.attributes) throw malformed(label, 'row without attributes');
-      if (r.attributes.status === 'paid') cents += money(r.attributes, label);
-    }
-    if (pagingDone(body, page, data.length, label)) return cents;
-  }
-}
-
 /** A cancelled row whose paid time has ended is a leaver now: moved to expired until the weekly read confirms it. */
 export function retireEnded(cancelled, expired, now) {
   const ended = cancelled.rows.filter((r) => r.endsAt != null && r.endsAt <= now);
@@ -776,10 +748,6 @@ export function retireEnded(cancelled, expired, now) {
   const ids = new Set(expired.rows.map((r) => r.id));
   for (const r of ended) if (!ids.has(r.id)) expired.rows.push({ ...r, status: 'expired' });
 }
-
-
-export const latestCancelled = (rows) =>
-  [...rows].sort((a, b) => (b.updatedAt ?? -Infinity) - (a.updatedAt ?? -Infinity)).slice(0, SHOWN_CANCEL_ROWS);
 
 // MARK: - Refresh
 
@@ -899,11 +867,8 @@ export async function refresh(state, client, now, log, persist = async () => {},
   // Retire cancellations as soon as the paid term ends, even on a sales-only refresh.
   retireEnded(state.cancelled, state.expired, now);
 
-  // Paid amounts for the shown cancelled rows, once each.
-  progress.part = 'paid amounts';
-  for (const row of latestCancelled(state.cancelled.rows)) {
-    if (state.paidCentsById[row.id] == null) state.paidCentsById[row.id] = await fetchPaidCents(client, row.id);
-  }
+  // Discard the old per-subscription cache when upgrading a saved snapshot.
+  delete state.paidCentsById;
 }
 
 
@@ -1032,12 +997,7 @@ export function buildBoard(state, now) {
     atRisk: risk,
     cancellations: {
       inPaidTime: cancelled.rows.length,
-      rows: latestCancelled(cancelled.rows).map((r) => ({
-        plan: planLabel(r, prices),
-        stayedDays: stayedDays(r, now),
-        updatedAt: r.updatedAt,
-        paidCents: state.paidCentsById[r.id] ?? null,
-      })),
+      rows: [], // Required by older TV clients. Only aggregate metrics are published.
       stayedBuckets: buckets,
       stayedLabels: STAYED_LABELS,
       paidUnderOneMonth: shares?.underOneMonth ?? null,

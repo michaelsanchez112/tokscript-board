@@ -102,13 +102,7 @@ export function fixtureBoard(now = Date.now()) {
     atRisk: { pastDue: 25, trialsEnding7d: 4, ending7d: 11, ending30d: 63 },
     cancellations: {
       inPaidTime: 214,
-      rows: [
-        { plan: 'Monthly', stayedDays: 12, updatedAt: now - 47 * MIN, paidCents: 2_400 },
-        { plan: 'Annual', stayedDays: 410, updatedAt: now - 192 * MIN, paidCents: 8_800 },
-        { plan: 'Monthly', stayedDays: 64, updatedAt: now - 9 * 60 * MIN, paidCents: 3_600 },
-        { plan: 'Monthly', stayedDays: 22, updatedAt: now - 26 * 60 * MIN, paidCents: 1_200 },
-        { plan: 'Annual', stayedDays: 800, updatedAt: now - 30 * 60 * MIN, paidCents: 17_600 },
-      ],
+      rows: [],
       stayedBuckets: buckets,
       stayedLabels: STAYED_LABELS,
       paidUnderOneMonth: shares.underOneMonth,

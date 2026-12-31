@@ -173,7 +173,6 @@ test('cancellations: leavers, paid shares, at risk', () => {
   assert.equal(B.paidShares([0, 0, 0, 0, 0]), null);
   const live = [row('4', 'past_due'), row('5', 'on_trial', { trialEndsAt: '2026-12-27T00:00:00Z' }), row('6', 'on_trial', { trialEndsAt: '2027-01-27T00:00:00Z' })];
   assert.deepEqual(B.atRisk(live, cancelled, now), { pastDue: 1, trialsEnding7d: 1, ending7d: 1, ending30d: 2 });
-  assert.deepEqual(B.latestCancelled(cancelled).map((r) => r.id), ['1', '2', '3'], 'newest updated_at first');
 });
 
 test('windows: 30-day split, month to date and priors at the same UTC time of day', () => {
@@ -316,7 +315,8 @@ test('first run publishes a full board, keeps no names, then routine runs fetch 
   assert.equal(board.revenue30.bars.length, 31);
   assert.equal(board.revenue30.bars.at(-1).cents, 4000);
   assert.equal(board.cancellations.inPaidTime, 2);
-  assert.equal(board.cancellations.rows.length, 2);
+  assert.deepEqual(board.cancellations.rows, []);
+  assert.ok(!first.calls.some(path => decodeURIComponent(path).includes('filter[subscription_id]')), 'no per-subscription lookups');
   assert.equal(board.atRisk.ending7d, 1);
   assert.equal(board.atRisk.ending30d, 1);
   assert.equal(board.today.salesLast3h, 2, 'two sales in the last 3 h (the initial invoice is an order already)');
@@ -464,7 +464,6 @@ test('malformed responses throw instead of becoming 0', async () => {
   // lastPage 3 but page 1 is short: a page went missing, not the end.
   await assert.rejects(B.fetchPaidOrders(pagesClient([{ data: [order('a', at)], meta: { page: { lastPage: 3 } } }]), 0), /short page before the last/);
   await assert.rejects(B.fetchSubscriptions(pagesClient([{ data: 'x' }]), 'active'), /malformed/);
-  await assert.rejects(B.fetchPaidCents(pagesClient([{ data: [{ attributes: { status: 'paid', total_usd: null } }] }]), '5'), /no total_usd/);
   // A refunded order without an amount is skipped, not a failure.
   assert.deepEqual(await B.fetchPaidOrders(pagesClient([{ data: [order('a', at), order('b', at, { status: 'refunded', total_usd: null })], meta: { page: { lastPage: 1 } } }]), 0),
     [{ id: 'a', at, cents: 1000 }]);
